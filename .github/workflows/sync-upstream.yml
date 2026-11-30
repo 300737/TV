@@ -57,7 +57,7 @@ jobs:
           set -eu
           BASE="upstream/fongmi"
           MODE="${{ github.event.inputs.mode }}"
-          [ -z "$MODE" ] && MODE="stop"
+          [ -z "$MODE" ] && MODE="ours"
 
           if git merge-base --is-ancestor "$BASE" HEAD; then
             echo "上游无新提交，无需同步"
