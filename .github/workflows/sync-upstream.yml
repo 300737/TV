@@ -36,6 +36,7 @@ jobs:
         with:
           fetch-depth: 0
           ref: fongmi
+          token: ${{ secrets.SYNC_PAT || github.token }}
 
       - name: Configure git
         run: |
@@ -83,9 +84,17 @@ jobs:
 
       - name: Push
         if: steps.merge.outputs.merged == 'true'
+        env:
+          SYNC_PAT: ${{ secrets.SYNC_PAT }}
         run: |
           set -eu
-          git push origin "HEAD:fongmi"
+          # 有 SYNC_PAT 时用它推送：上游若带来 .github/workflows 改动,
+          # GITHUB_TOKEN 会因缺少 workflows 权限被拒，PAT 可以。
+          if [ -n "${SYNC_PAT:-}" ]; then
+            git push "https://x-access-token:${SYNC_PAT}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:fongmi"
+          else
+            git push origin "HEAD:fongmi"
+          fi
           echo "已推送: $(git rev-parse --short HEAD)"
 
       - name: Summary
