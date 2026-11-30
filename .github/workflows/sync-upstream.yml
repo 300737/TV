@@ -1,0 +1,100 @@
+name: Sync upstream
+
+# 定时把上游最新代码合并到本 fork。
+# - 默认 mode=stop: 自动合并不冲突的改动；一旦冲突就中止并报错，不会覆盖你的本地修改
+# - 手动触发时可选 theirs (冲突处取上游) / ours (冲突处保留本地)
+on:
+  schedule:
+    # 每 6 小时一次 (UTC)，分钟数按仓库错开，避免 40 个仓库同一时刻抢并发
+    - cron: '38 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '冲突处理方式'
+        required: false
+        default: 'stop'
+        type: choice
+        options:
+          - stop
+          - theirs
+          - ours
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: fongmi
+
+      - name: Configure git
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+      - name: Fetch upstream
+        run: |
+          set -eu
+          git remote add upstream 'https://github.com/FongMi/TV.git' 2>/dev/null || git remote set-url upstream 'https://github.com/FongMi/TV.git'
+          git fetch --no-tags --prune upstream 'fongmi'
+          echo "上游 HEAD: $(git rev-parse --short upstream/fongmi)"
+          echo "本地 HEAD: $(git rev-parse --short HEAD)"
+
+      - name: Merge upstream
+        id: merge
+        run: |
+          set -eu
+          BASE="upstream/fongmi"
+          MODE="${{ github.event.inputs.mode }}"
+          [ -z "$MODE" ] && MODE="stop"
+
+          if git merge-base --is-ancestor "$BASE" HEAD; then
+            echo "上游无新提交，无需同步"
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          case "$MODE" in
+            theirs) OPTS="-X theirs" ;;
+            ours)   OPTS="-X ours" ;;
+            *)      OPTS="" ;;
+          esac
+
+          if git merge $OPTS --no-edit "$BASE"; then
+            echo "merged=true" >> "$GITHUB_OUTPUT"
+            echo "已合并上游，模式=$MODE"
+          else
+            echo "::error::合并冲突，已中止（未改动你的代码）。冲突文件："
+            git diff --name-only --diff-filter=U || true
+            git merge --abort || true
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+      - name: Push
+        if: steps.merge.outputs.merged == 'true'
+        run: |
+          set -eu
+          git push origin "HEAD:fongmi"
+          echo "已推送: $(git rev-parse --short HEAD)"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### 上游同步结果"
+            echo ""
+            echo "- 上游: FongMi/TV"
+            echo "- 分支: fongmi <- fongmi"
+            echo "- 合并: ${{ steps.merge.outputs.merged }}"
+          } >> "$GITHUB_STEP_SUMMARY"
