@@ -12,12 +12,14 @@ on:
       mode:
         description: '冲突处理方式'
         required: false
-        default: 'stop'
+        default: 'force-ours'
         type: choice
         options:
           - stop
           - theirs
           - ours
+          - force-ours
+          - force-theirs
 
 permissions:
   contents: write
@@ -57,7 +59,7 @@ jobs:
           set -eu
           BASE="upstream/fongmi"
           MODE="${{ github.event.inputs.mode }}"
-          [ -z "$MODE" ] && MODE="ours"
+          [ -z "$MODE" ] && MODE="force-ours"
 
           if git merge-base --is-ancestor "$BASE" HEAD; then
             echo "上游无新提交，无需同步"
@@ -70,6 +72,40 @@ jobs:
             ours)   OPTS="-X ours" ;;
             *)      OPTS="" ;;
           esac
+
+          # force-ours / force-theirs：连 modify/delete 这类 -X 解决不了的冲突也强制取一侧，
+          # 冲突文件按指定侧落定后提交，非冲突的上游改动照常并入。
+          if [ "$MODE" = "force-ours" ] || [ "$MODE" = "force-theirs" ]; then
+            SIDE=${MODE#force-}
+            git merge --no-commit --no-ff "$BASE" >/dev/null 2>&1 || true
+            UNM="$(git diff --name-only --diff-filter=U)"
+            if [ -n "$UNM" ]; then
+              echo "需强制解决的冲突文件数: $(echo "$UNM" | wc -l)，取 $SIDE 侧"
+              for f in $UNM; do
+                if [ "$SIDE" = "ours" ] && git cat-file -e "HEAD:$f" 2>/dev/null; then
+                  git checkout --ours -- "$f" 2>/dev/null || git rm -f --ignore-unmatch "$f"
+                elif [ "$SIDE" = "theirs" ] && git cat-file -e "$BASE:$f" 2>/dev/null; then
+                  git checkout --theirs -- "$f" 2>/dev/null || git rm -f --ignore-unmatch "$f"
+                else
+                  # 该侧没有这个文件（另一方新增/删除），按侧语义保留或删除
+                  if [ "$SIDE" = "ours" ]; then git rm -f --ignore-unmatch "$f"; else git checkout --theirs -- "$f" 2>/dev/null || git rm -f --ignore-unmatch "$f"; fi
+                fi
+                git add -A -- "$f" 2>/dev/null || true
+              done
+            fi
+            if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
+              echo "::error::强制合并后仍有未解决冲突，已中止（未改动你的代码）"
+              git merge --abort || true
+              echo "merged=false" >> "$GITHUB_OUTPUT"
+              exit 1
+            fi
+            if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+              git commit --no-edit -m "chore: sync upstream (${MODE}) $(date -u +%F)"
+            fi
+            echo "merged=true" >> "$GITHUB_OUTPUT"
+            echo "已强制合并上游，模式=$MODE"
+            exit 0
+          fi
 
           if git merge $OPTS --no-edit "$BASE"; then
             echo "merged=true" >> "$GITHUB_OUTPUT"
