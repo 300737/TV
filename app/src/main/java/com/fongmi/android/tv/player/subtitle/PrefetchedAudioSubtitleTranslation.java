@@ -21,6 +21,7 @@ import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.player.exo.ExoMediaSourceFactory;
 import com.fongmi.android.tv.setting.SubtitleTranslationSetting.Config;
+import com.fongmi.android.tv.setting.SubtitleTranslationSetting.Service;
 import com.github.catvod.utils.RuntimeModule;
 
 import java.io.File;
@@ -71,8 +72,16 @@ public final class PrefetchedAudioSubtitleTranslation {
         return session != null;
     }
 
+    public boolean isSpeechDetectorAvailable() {
+        return speechModuleAvailable != null && speechModuleAvailable.getAsBoolean();
+    }
+
     public boolean isSpeechModuleMissing() {
-        return session != null && session.supportsSpeechBoundaries() && !session.scanSpeech;
+        return session != null && supportsSpeechBoundaries(session.translator.service(), session.audioChannels) && !session.scanSpeech;
+    }
+
+    private boolean supportsSpeechBoundaries(Service service, int audioChannels) {
+        return speechModuleAvailable != null && (service == Service.OPENAI || audioChannels == 1 || audioChannels == 2);
     }
 
     public void setSubtitleOffsetMs(long offsetMs) {
@@ -88,7 +97,12 @@ public final class PrefetchedAudioSubtitleTranslation {
 
     public void start(Player player, MediaItem item, DataSource.Factory dataSource, int audioChannels, Config config, String sourceLanguage,
                       String language, BooleanSupplier current, Consumer<String> output, Runnable stopped, IntConsumer failed) {
-        Session next = new Session(player, item, dataSource, audioChannels, new AudioWindowTranslation(config, calls, sourceLanguage), language, current, output, stopped, failed);
+        boolean scanSpeech = supportsSpeechBoundaries(config.service(), audioChannels) && isSpeechDetectorAvailable();
+        if (config.service() == Service.OPENAI && !scanSpeech) {
+            failed.accept(R.string.audio_translation_install_silero);
+            return;
+        }
+        Session next = new Session(player, item, dataSource, audioChannels, new AudioWindowTranslation(config, calls, sourceLanguage), language, current, output, stopped, failed, scanSpeech);
         cancel();
         session = next;
         player.addListener(next);
@@ -133,12 +147,12 @@ public final class PrefetchedAudioSubtitleTranslation {
         private String displayed = "";
 
         private Session(Player player, MediaItem item, DataSource.Factory dataSource, int audioChannels, AudioWindowTranslation translator, String language,
-                        BooleanSupplier current, Consumer<String> output, Runnable stopped, IntConsumer failed) {
+                        BooleanSupplier current, Consumer<String> output, Runnable stopped, IntConsumer failed, boolean scanSpeech) {
             this.player = player;
             this.item = item;
             this.dataSource = dataSource;
             this.audioChannels = audioChannels;
-            scanSpeech = supportsSpeechBoundaries() && speechModuleAvailable.getAsBoolean();
+            this.scanSpeech = scanSpeech;
             this.translator = translator;
             this.language = language;
             this.current = current;
@@ -150,10 +164,6 @@ public final class PrefetchedAudioSubtitleTranslation {
             else snapshot = HlsManifest.getSinglePlaylistVod(player.getCurrentTimeline(), player.getCurrentMediaItemIndex());
             nextMs = Math.max(0, subtitlePositionMs(player.getCurrentPosition()));
             scannedThroughMs = nextMs;
-        }
-
-        private boolean supportsSpeechBoundaries() {
-            return speechModuleAvailable != null && (audioChannels == 1 || audioChannels == 2);
         }
 
         @Override

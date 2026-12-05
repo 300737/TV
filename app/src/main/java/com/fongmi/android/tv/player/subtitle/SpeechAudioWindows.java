@@ -69,7 +69,7 @@ final class SpeechAudioWindows implements TeeAudioProcessor.AudioBufferSink {
     @Override
     public void flush(int sampleRateHz, int channelCount, int encoding) {
         if (finished) return;
-        if (sampleRateHz != SAMPLE_RATE || channelCount < 1 || channelCount > 2 || encoding != C.ENCODING_PCM_16BIT || channels != 0 && channels != channelCount) {
+        if (sampleRateHz != SAMPLE_RATE || channelCount < 1 || encoding != C.ENCODING_PCM_16BIT || channels != 0 && channels != channelCount) {
             fail(new IOException("Unsupported speech PCM format"));
         } else if (pcm == null) {
             channels = channelCount;

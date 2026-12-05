@@ -825,14 +825,25 @@ public class PlayerManager implements ParseCallback {
     @Nullable
     public AudioTranslationService getPreferredAudioTranslationService() {
         if (!hasAudioSubtitleSource()) return null;
-        return AudioTranslationSetting.getPreferredService(canPrefetchAudioTranslation(), getAudioSubtitleTranslationError() == 0);
+        List<AudioTranslationService> services = getAudioTranslationServices(canPrefetchAudioTranslation(), getAudioSubtitleTranslationError() == 0);
+        return services.isEmpty() ? null : services.get(0);
+    }
+
+    public boolean isOpenAiPrefetchMissingSilero() {
+        return canPrefetchAudioTranslation() && !prefetchedAudioTranslation.isSpeechDetectorAvailable() && AudioTranslationSetting.getOption(AudioTranslationService.OPENAI).isReady();
+    }
+
+    private List<AudioTranslationService> getAudioTranslationServices(boolean canPrefetch, boolean canRealtime) {
+        List<AudioTranslationService> services = AudioTranslationSetting.getReadyServices(canPrefetch, canRealtime);
+        if (!canPrefetch || prefetchedAudioTranslation.isSpeechDetectorAvailable()) return services;
+        return services.stream().filter(service -> service != AudioTranslationService.OPENAI).toList();
     }
 
     public List<Route> getAudioTranslationRoutes(AudioTranslationService first, String sourceLanguage, String targetLanguage) {
         if (!hasAudioSubtitleSource()) return List.of();
         boolean canPrefetch = canPrefetchAudioTranslation();
         boolean canRealtime = getAudioSubtitleTranslationError() == 0;
-        List<AudioTranslationService> services = AudioTranslationSetting.getReadyServices(canPrefetch, canRealtime);
+        List<AudioTranslationService> services = getAudioTranslationServices(canPrefetch, canRealtime);
         if (services.isEmpty() || services.get(0) != first) return List.of();
         return Route.forPlayback(services, canPrefetch, canRealtime, sourceLanguage, AudioTranslationService.selectedAudioLanguage(player.getCurrentTracks()), targetLanguage);
     }
@@ -842,8 +853,9 @@ public class PlayerManager implements ParseCallback {
         AudioTranslationSource source = getAudioTranslationSource();
         if (source == null || !startAudioTranslation(source, routes, language)) return false;
         audioEpisodeTranslation = null;
-        rememberAudioSourceLanguage(routes.get(0), source.track());
-        if (prefetchedAudioTranslation.isSpeechModuleMissing()) Notify.show(Notify.getMissingModuleMessage(RuntimeModule.SILERO));
+        AudioTranslationRun run = Objects.requireNonNull(audioTranslationRun);
+        rememberAudioSourceLanguage(run.routes.get(run.routeIndex), source.track());
+        if (prefetchedAudioTranslation.isSpeechModuleMissing() && !isOpenAiPrefetchMissingSilero()) Notify.show(Notify.getMissingModuleMessage(RuntimeModule.SILERO));
         return true;
     }
 
@@ -887,6 +899,7 @@ public class PlayerManager implements ParseCallback {
 
     private boolean startPrefetchedAudioTranslation(AudioTranslationSource source, AudioTranslationService.Selection selection, String language, Runnable stopped, IntConsumer failed) {
         if (!selection.service().supportsPrefetch() || !source.track().equals(getPrefetchAudioTrack(source.player()))) return false;
+        if (selection.service() == AudioTranslationService.OPENAI && !prefetchedAudioTranslation.isSpeechDetectorAvailable()) return false;
         var config = AudioTranslationSetting.prefetchConfig(selection);
         if (config.validate() != null) return false;
         PlaySpec sourceSpec = spec;

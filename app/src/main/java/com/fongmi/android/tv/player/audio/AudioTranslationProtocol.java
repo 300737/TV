@@ -11,7 +11,7 @@ import okio.ByteString;
 interface AudioTranslationProtocol {
 
     enum Type {
-        READY, NEW_SEGMENT, APPEND, UPDATE, FINAL, CAPTION, FINISHED, FAILED, ACCESS, LIMIT
+        READY, NEW_SEGMENT, APPEND, UPDATE, FINAL, CAPTION, FINISHED, RECONNECT, FAILED, ACCESS, LIMIT
     }
 
     record TimedCaption(String id, int startMs, int endMs, String text, boolean complete) {
@@ -54,6 +54,10 @@ interface AudioTranslationProtocol {
 
     default boolean returnsSourceEndTime() {
         return false;
+    }
+
+    default boolean acknowledgesFinish() {
+        return true;
     }
 
     boolean start(WebSocket socket) throws IOException;
