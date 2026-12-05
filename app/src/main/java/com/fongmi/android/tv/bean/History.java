@@ -15,7 +15,8 @@ import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.db.AppDatabase;
 import com.fongmi.android.tv.impl.Diffable;
-import com.fongmi.android.tv.utils.Task;
+import com.fongmi.android.tv.setting.SpeedSetting;
+import com.github.catvod.utils.Task;
 import com.google.gson.annotations.SerializedName;
 import com.google.gson.reflect.TypeToken;
 
@@ -27,6 +28,8 @@ import java.util.concurrent.TimeUnit;
 
 @Entity
 public class History implements Diffable<History> {
+
+    public static final long AUTO_SKIP = -1L;
 
     @NonNull
     @PrimaryKey
@@ -66,7 +69,7 @@ public class History implements Diffable<History> {
     private transient long saveTime;
 
     public History() {
-        this.speed = 1;
+        this.speed = SpeedSetting.NORMAL;
         this.scale = -1;
         this.ending = C.TIME_UNSET;
         this.opening = C.TIME_UNSET;
@@ -113,14 +116,17 @@ public class History implements Diffable<History> {
     }
 
     public static void sync(List<History> targets) {
-        targets.forEach(target -> {
-            List<History> items = findByName(target.getVodName());
-            if (items.isEmpty()) target.cid(VodConfig.getCid()).save();
-            else {
-                long latestTime = items.stream().mapToLong(History::getCreateTime).max().orElse(0L);
-                if (target.getCreateTime() > latestTime) target.cid(VodConfig.getCid()).mergeFrom(items, true).save();
-            }
-        });
+        targets.forEach(History::sync);
+    }
+
+    private void sync() {
+        List<History> items = findByName(getVodName());
+        if (items.isEmpty()) {
+            cid(VodConfig.getCid()).save();
+        } else {
+            long latestTime = items.stream().mapToLong(History::getCreateTime).max().orElse(0L);
+            if (getCreateTime() > latestTime) cid(VodConfig.getCid()).mergeFrom(items, true).save();
+        }
     }
 
     @NonNull
@@ -204,6 +210,10 @@ public class History implements Diffable<History> {
         return opening;
     }
 
+    public static boolean isAutoSkip(long value) {
+        return value == C.TIME_UNSET || value == AUTO_SKIP;
+    }
+
     public void setOpening(long opening) {
         this.opening = opening;
     }
@@ -233,7 +243,7 @@ public class History implements Diffable<History> {
     }
 
     public float getSpeed() {
-        return speed;
+        return Float.isFinite(speed) && speed > 0 ? speed : SpeedSetting.NORMAL;
     }
 
     public void setSpeed(float speed) {
@@ -345,7 +355,8 @@ public class History implements Diffable<History> {
     private History mergeFrom(List<History> items, boolean force) {
         List<History> matches = items.stream().filter(item -> item.shouldMerge(this, force)).toList();
         if (matches.isEmpty()) return this;
-        matches.get(0).copyTo(this);
+        if (getEnding() == C.TIME_UNSET) setEnding(matches.get(0).getEnding());
+        if (getOpening() == C.TIME_UNSET) setOpening(matches.get(0).getOpening());
         matches.forEach(History::delete);
         return this;
     }
@@ -377,17 +388,25 @@ public class History implements Diffable<History> {
         if (!flags.get(0).getEpisodes().isEmpty()) setVodRemarks(flags.get(0).getEpisodes().get(0).getName());
         for (History item : findByName(getVodName())) {
             if (getPosition() >= 0) break;
-            for (Flag flag : flags) {
-                Episode episode = flag.find(item.getVodRemarks(), true);
-                if (episode == null) continue;
-                item.copyTo(this);
-                setVodFlag(flag.getFlag());
-                setPosition(item.getPosition());
-                setEpisodeUrl(episode.getUrl());
-                setVodRemarks(episode.getName());
-                break;
-            }
+            findEpisode(item, flags);
         }
+    }
+
+    private void findEpisode(History item, List<Flag> flags) {
+        for (Flag flag : flags) {
+            Episode episode = flag.find(item.getVodRemarks(), true);
+            if (episode == null) continue;
+            applyEpisode(item, flag, episode);
+            return;
+        }
+    }
+
+    private void applyEpisode(History item, Flag flag, Episode episode) {
+        item.copyTo(this);
+        setVodFlag(flag.getFlag());
+        setPosition(item.getPosition());
+        setEpisodeUrl(episode.getUrl());
+        setVodRemarks(episode.getName());
     }
 
     @Override

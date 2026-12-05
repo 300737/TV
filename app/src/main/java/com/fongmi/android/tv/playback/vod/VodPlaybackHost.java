@@ -24,7 +24,15 @@ public interface VodPlaybackHost {
 
     String getVodMark();
 
+    String getVodPlayId();
+
+    void clearVodPlayId();
+
     String getHistoryKey();
+
+    default History takeCastHistory() {
+        return null;
+    }
 
     boolean isSiteChangeable();
 
@@ -36,13 +44,17 @@ public interface VodPlaybackHost {
 
     boolean hasPlaybackSession();
 
-    boolean isFullscreenForPlayback();
-
     boolean isLivePlayback();
 
     boolean canTrackPlaybackProgress();
 
+    default boolean isIsoNavigationPlayback() {
+        return false;
+    }
+
     boolean canPreloadNext();
+
+    boolean isPlayerPlaying();
 
     long getPlayerPosition();
 
@@ -50,19 +62,40 @@ public interface VodPlaybackHost {
 
     void usePushId(String id);
 
+    default void openPush(String target) {
+        throw new UnsupportedOperationException();
+    }
+
     void onPlaybackRequested();
 
     void prepareSource(Vod item);
 
     void stopPlaybackForRefresh();
 
+    default void stopPlaybackForEpisodeTransition() {
+        stopPlaybackForRefresh();
+    }
+
     void resetPlaybackForError(String msg);
 
     void replay(long position);
 
+    void seekPlayback(long position);
+
+    default void setPlaybackEnding(long endingMs) {
+    }
+
+    default boolean isPlaybackEndingManaged() {
+        return false;
+    }
+
     void startPlayback(Result result, boolean useParse, long startPositionMs, MediaMetadata metadata);
 
-    boolean preloadPlayback(Result result, long startPositionMs, MediaMetadata metadata);
+    boolean preloadPlayback(Result result, long startPositionMs, MediaMetadata metadata, VodPlayRequest request);
+
+    default boolean seekToPreloaded(VodPlayRequest request) {
+        return false;
+    }
 
     void clearPreload();
 
@@ -115,8 +148,6 @@ public interface VodPlaybackHost {
     void showSwitchLine(Flag flag);
 
     void showSwitchSource(Vod item);
-
-    void showEpisodeReady(Episode item);
 
     void showNoNext(boolean reversed);
 

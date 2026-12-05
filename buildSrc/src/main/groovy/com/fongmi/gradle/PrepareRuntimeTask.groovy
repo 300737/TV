@@ -5,6 +5,7 @@ import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
 import org.apache.commons.compress.archivers.zip.ZipFile
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
+import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.FileSystemOperations
 import org.gradle.api.file.RegularFileProperty
@@ -17,6 +18,8 @@ import java.security.MessageDigest
 import static com.fongmi.gradle.AbiApkPackaging.PYTHON_LIBRARIES
 
 abstract class PrepareRuntimeTask extends DefaultTask {
+
+    private static final String OCR_MODEL_PREFIX = 'assets/mlkit-google-ocr-models/'
 
     private final FileSystemOperations fileSystemOperations
 
@@ -39,9 +42,14 @@ abstract class PrepareRuntimeTask extends DefaultTask {
     @Input
     abstract Property<String> getVersionName()
 
+    @Optional
     @InputFile
     @PathSensitive(PathSensitivity.NONE)
     abstract RegularFileProperty getInputArchive()
+
+    @InputFiles
+    @PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract ConfigurableFileCollection getOcrArchives()
 
     @Optional
     @InputFile
@@ -57,6 +65,11 @@ abstract class PrepareRuntimeTask extends DefaultTask {
     @InputFile
     @PathSensitive(PathSensitivity.NONE)
     abstract RegularFileProperty getFfmpegAar()
+
+    @Optional
+    @InputDirectory
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getSileroAssets()
 
     @OutputDirectory
     abstract DirectoryProperty getOutputDirectory()
@@ -88,7 +101,7 @@ abstract class PrepareRuntimeTask extends DefaultTask {
     }
 
     private void preparePayload(File output, String module, String abi) {
-        if (!(module in ['python', 'nodejs', 'thunder'])) jniDirectory.get().asFile.mkdirs()
+        if (AbiApkPackaging.stagesRuntimeJni(module)) jniDirectory.get().asFile.mkdirs()
         assetsDirectory.get().asFile.mkdirs()
         def files = []
         def hostLibraries = module == 'mpv' ? MpvNativeLibraries.hostLibraries(inputArchive.get().asFile, ffmpegAar.get().asFile, abi) : null
@@ -98,8 +111,35 @@ abstract class PrepareRuntimeTask extends DefaultTask {
 
     private void collectRuntimeFiles(File output, String module, String abi, List<Map> files) {
         if (module == 'bdj') files.add(writeFile(output, AbiApkPackaging.RUNTIME_PROFILES.bdj.archive, inputArchive.get().asFile))
+        else if (module == 'ocr') readOcrPayloads(abi, files)
         else prepareArchive(output, module, abi, files)
         if (module == 'quickjs') readQuickJsHelpers(files)
+        if (module == 'silero') writeSileroAssets(output, files)
+    }
+
+    private void writeSileroAssets(File output, List<Map> files) {
+        for (String name : ['silero.onnx', 'LICENSE.txt']) files.add(writeFile(output, 'assets/speech/' + name, sileroAssets.file(name).get().asFile))
+    }
+
+    private void readOcrPayloads(String abi, List<Map> files) {
+        Map<String, Map> payloads = [:]
+        for (File archive : ocrArchives.files) readOcrArchive(archive, abi, payloads)
+        if (!payloads.keySet().any { it.startsWith(OCR_MODEL_PREFIX) }) throw new GradleException('Missing OCR models')
+        files.addAll(payloads.values())
+    }
+
+    private static void readOcrArchive(File archive, String abi, Map<String, Map> payloads) {
+        ZipFile.builder().setFile(archive).get().withCloseable { source ->
+            for (def entry : source.entries) if (!entry.directory) readOcrPayload(source, entry, abi, payloads)
+        }
+    }
+
+    private static void readOcrPayload(ZipFile source, ZipArchiveEntry entry, String abi, Map<String, Map> files) {
+        def path = entry.name.startsWith(OCR_MODEL_PREFIX) ? entry.name : runtimePath(entry.name, 'ocr', abi)
+        if (path == null) return
+        def payload = readPayload(source, entry, null, path)
+        def previous = files.putIfAbsent(path, payload)
+        if (previous != null && previous != payload) throw new GradleException("Conflicting OCR payload ${path}")
     }
 
     private void readQuickJsHelpers(List<Map> files) {
@@ -122,7 +162,7 @@ abstract class PrepareRuntimeTask extends DefaultTask {
         if (entry.directory) return
         def name = runtimePath(entry.name, module, abi)
         if (name == null) return
-        files.add(readPayload(source, entry, module in ['python', 'nodejs', 'thunder'] ? null : output, name))
+        files.add(readPayload(source, entry, AbiApkPackaging.stagesRuntimeJni(module) ? output : null, name))
     }
 
     private static String runtimePath(String name, String module, String abi) {
@@ -138,6 +178,7 @@ abstract class PrepareRuntimeTask extends DefaultTask {
         if (module == 'thunder') return AbiApkPackaging.THUNDER_LIBRARIES
         if (module == 'nodejs') return ['libnode.so', 'libnodebridge.so']
         if (module == 'mpv') return AbiApkPackaging.MPV_LIBRARIES
+        if (module == 'silero') return AbiApkPackaging.SILERO_LIBRARIES
         return [AbiApkPackaging.RUNTIME_PROFILES[module].library]
     }
 

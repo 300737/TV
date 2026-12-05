@@ -5,53 +5,53 @@ import androidx.media3.common.PriorityTaskManager;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.preload.DiskPreloadManager;
 
+import com.fongmi.android.tv.player.media.ConcatenatingUrl;
 import com.fongmi.android.tv.setting.PreloadSetting;
+import com.github.catvod.utils.Auth;
 
-public class ExoDiskPreload {
+import java.util.Map;
+
+final class ExoDiskPreload {
 
     private final PriorityTaskManager priorityTaskManager;
     private DiskPreloadManager manager;
-    private MediaItem mediaItem;
-    private ExoPlayer player;
+    private Map<String, String> headers;
+    private Auth.Context auth;
 
-    public ExoDiskPreload() {
-        this.priorityTaskManager = new PriorityTaskManager();
+    ExoDiskPreload(PriorityTaskManager priorityTaskManager) {
+        this.priorityTaskManager = priorityTaskManager;
     }
 
-    public void start(ExoPlayer player, MediaItem mediaItem) {
-        this.mediaItem = mediaItem;
-        this.player = player;
-        restart();
-    }
-
-    public void stop() {
-        stopManager();
-        player = null;
-        mediaItem = null;
-    }
-
-    public void release() {
-        stop();
-    }
-
-    private void restart() {
-        stopManager();
-        if (player == null || mediaItem == null) return;
-        if (!PreloadSetting.isEnabled()) return;
-        manager = createManager(mediaItem);
-        player.setPriorityTaskManager(priorityTaskManager);
+    void start(ExoPlayer player, MediaItem mediaItem) {
+        if (!PreloadSetting.isEnabled() || ConcatenatingUrl.matches(mediaItem.localConfiguration.uri.toString())) {
+            release();
+            return;
+        }
+        Map<String, String> headers = ExoUtil.extractHeaders(mediaItem);
+        Auth.Context auth = ExoUtil.extractAuth(mediaItem);
+        if (manager == null || !headers.equals(this.headers) || auth != this.auth) {
+            release();
+            manager = createManager(headers, auth);
+            this.headers = headers;
+            this.auth = auth;
+        }
         manager.start(player, mediaItem, createOptions());
     }
 
-    private void stopManager() {
+    void stop() {
+        if (manager != null) manager.stop();
+    }
+
+    void release() {
         if (manager == null) return;
         manager.release();
         manager = null;
-        if (player != null) player.setPriorityTaskManager(null);
+        headers = null;
+        auth = null;
     }
 
-    private DiskPreloadManager createManager(MediaItem mediaItem) {
-        return new DiskPreloadManager.Builder(ExoMediaSourceFactory.getCache(), ExoMediaSourceFactory.createUpstreamDataSourceFactory(ExoUtil.extractHeaders(mediaItem)), ExoUtil.buildRenderersFactory()).setPriorityTaskManager(priorityTaskManager).build();
+    private DiskPreloadManager createManager(Map<String, String> headers, Auth.Context auth) {
+        return new DiskPreloadManager.Builder(ExoMediaSourceFactory.getCache(), ExoMediaSourceFactory.createUpstreamDataSourceFactory(headers, auth), ExoUtil.buildRenderersFactory()).setPriorityTaskManager(priorityTaskManager).build();
     }
 
     private DiskPreloadManager.Options createOptions() {
