@@ -9,11 +9,20 @@ import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.Accessibilit
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.ItemModuleBinding;
 import com.fongmi.android.tv.model.ModuleViewModel;
+import com.github.catvod.utils.RuntimeModule;
 import com.google.android.material.progressindicator.CircularProgressIndicator;
 
 import java.util.Arrays;
 
 public class ModuleUtil {
+
+    public static String getTitle(Context context, RuntimeModule module) {
+        return switch (module) {
+            case THUNDER -> context.getString(R.string.module_thunder);
+            case OCR -> context.getString(R.string.module_ocr);
+            default -> module.title;
+        };
+    }
 
     public static boolean isBusy(ModuleViewModel[] models) {
         return Arrays.stream(models).anyMatch(model -> model.getState().getValue().isBusy());
@@ -52,7 +61,7 @@ public class ModuleUtil {
         return runtime != null && runtime.abi() != null && runtime.installedVersion() != null && !runtime.restartRequired() && !state.isPending() ? R.drawable.ic_action_check : R.drawable.ic_module_info;
     }
 
-    public static void renderProgress(CircularProgressIndicator progress, ModuleViewModel.State state, boolean visible) {
+    private static void renderProgress(CircularProgressIndicator progress, ModuleViewModel.State state, boolean visible) {
         boolean downloading = state.phase() == ModuleViewModel.Phase.INSTALLING && state.total() > 0 && state.downloaded() >= 0 && state.downloaded() < state.total();
         progress.setIndeterminate(!downloading);
         progress.setWaveSpeed(downloading ? progress.getWavelengthDeterminate() : 0);

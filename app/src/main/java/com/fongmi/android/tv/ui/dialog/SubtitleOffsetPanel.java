@@ -48,29 +48,34 @@ final class SubtitleOffsetPanel {
         item.title.setText(title);
         item.slider.setContentDescription(item.title.getText());
         item.slider.clearOnChangeListeners();
-        item.slider.setValueFrom(-SubtitleOffsetUtil.MAX_OFFSET_MS);
-        item.slider.setValueTo(SubtitleOffsetUtil.MAX_OFFSET_MS);
+        long limit = SubtitleOffsetUtil.MAX_OFFSET_MS;
+        item.slider.setValueFrom(-limit);
+        item.slider.setValueTo(limit);
         item.slider.setStepSize(STEP_MS);
         item.slider.setLabelFormatter(this::format);
-        item.slider.setEnabled(isAvailable() && (primary || hasSecondary()));
+        item.slider.setEnabled(supportsTrackOffsets() && (primary || hasSecondary()));
         item.slider.addOnChangeListener((slider, value, fromUser) -> {
             if (fromUser) setOffset(Math.round(value), primary);
         });
     }
 
     private void setOffset(long valueMs, boolean primary) {
-        if (!isAvailable() || !primary && !hasSecondary()) return;
+        if (!supportsTrackOffsets() || (!primary && !hasSecondary())) return;
+        setTrackOffset(valueMs, primary);
+        updateValues();
+    }
+
+    private void setTrackOffset(long valueMs, boolean primary) {
         SubtitleOffsets previous = player.getSubtitleOffsets();
         boolean linked = hasSecondary() && binding.linkOffsets.isChecked();
         long deltaMs = valueMs - (primary ? previous.primaryMs : previous.secondaryMs);
         SubtitleOffsets next = SubtitleOffsetUtil.shift(previous, deltaMs, primary || linked, !primary || linked);
         if (next != null) player.setSubtitleOffsets(next);
         else Notify.show(R.string.subtitle_offset_limit);
-        updateValues();
     }
 
     private void updateValues() {
-        SubtitleOffsets offsets = isAvailable() ? player.getSubtitleOffsets() : SubtitleOffsets.ZERO;
+        SubtitleOffsets offsets = supportsTrackOffsets() ? player.getSubtitleOffsets() : SubtitleOffsets.ZERO;
         updateValue(binding.timeOffset, offsets.primaryMs);
         updateValue(binding.secondaryOffset, offsets.secondaryMs);
     }
@@ -85,9 +90,9 @@ final class SubtitleOffsetPanel {
     }
 
     void reset() {
-        if (!isAvailable()) return;
+        if (!supportsTrackOffsets()) return;
         if (!hasSecondary()) {
-            reset(true, false);
+            resetTrackOffsets(true, false);
             return;
         }
         if (resetDialog != null) return;
@@ -100,7 +105,7 @@ final class SubtitleOffsetPanel {
                 binding.getRoot().getContext().getString(R.string.subtitle_offset_both)
         };
         resetDialog = new MaterialAlertDialogBuilder(binding.getRoot().getContext()).setTitle(R.string.subtitle_offset_reset).setItems(choices, (dialog, which) -> {
-            if (isAvailable() && source == player.getPlayer() && Objects.equals(media, player.getCurrentMediaItem()) && selection.equals(player.getSubtitleSelectionState())) reset(which != 1, which != 0);
+            if (supportsTrackOffsets() && source == player.getPlayer() && Objects.equals(media, player.getCurrentMediaItem()) && selection.equals(player.getSubtitleSelectionState())) resetTrackOffsets(which != 1, which != 0);
             else bind();
         }).setNegativeButton(R.string.dialog_negative, null).create();
         resetDialog.setOnDismissListener(dialog -> resetDialog = null);
@@ -108,11 +113,11 @@ final class SubtitleOffsetPanel {
     }
 
     void resetAll() {
-        reset(true, true);
+        resetTrackOffsets(true, true);
     }
 
-    private void reset(boolean primary, boolean secondary) {
-        if (!isAvailable()) return;
+    private void resetTrackOffsets(boolean primary, boolean secondary) {
+        if (!supportsTrackOffsets()) return;
         SubtitleOffsets previous = player.getSubtitleOffsets();
         player.setSubtitleOffsets(new SubtitleOffsets(primary ? 0 : previous.primaryMs, secondary ? 0 : previous.secondaryMs));
         updateValues();
@@ -123,10 +128,10 @@ final class SubtitleOffsetPanel {
     }
 
     private boolean hasSecondary() {
-        return isAvailable() && player.getSubtitleSelectionState().activeSecondarySelection != null;
+        return supportsTrackOffsets() && player.getSubtitleSelectionState().activeSecondarySelection != null;
     }
 
-    private boolean isAvailable() {
+    private boolean supportsTrackOffsets() {
         return !player.isReleased() && player.supportsSubtitleOffsets();
     }
 }
