@@ -10,19 +10,18 @@ import androidx.media3.common.audio.AudioProcessor.AudioFormat;
 
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.utils.TranslationRetryAfter;
+import com.github.catvod.utils.Trans;
 
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.StringJoiner;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongConsumer;
-import java.util.function.UnaryOperator;
 
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -31,7 +30,7 @@ import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
 import okio.ByteString;
 
-public final class RealtimeAudioTranslation extends WebSocketListener {
+public final class RealtimeAudioTranslation {
 
     private static final String TAG = "SubtitleTranslation";
     private static final AtomicInteger NEXT_SESSION = new AtomicInteger();
@@ -50,16 +49,15 @@ public final class RealtimeAudioTranslation extends WebSocketListener {
     private static final long PCM_CLOCK_TOLERANCE_US = 2_000;
     private static final ScheduledThreadPoolExecutor WORKER = createWorker();
     private static final OkHttpClient CLIENT = new OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).pingInterval(15, TimeUnit.SECONDS).build();
-    private static final CompletableFuture<TraditionalAudioCaption> CONVERTER = CompletableFuture.supplyAsync(TraditionalAudioCaption::new);
 
     private final WebSocket.Factory factory;
     private final TranslationPcmBuffer queue;
     private final AudioTranslationProtocol protocol;
     private final AudioTranslationService service;
+    private final boolean convertToTraditional;
     private final AudioFormat format;
     private final int sessionId = NEXT_SESSION.incrementAndGet();
     private final TranslationPcmEncoder encoder;
-    private final UnaryOperator<String> convertCaption;
     @Nullable private final Transcript transcript;
     @Nullable private final byte[] audioFrame;
     @Nullable private byte[] encodedFragment;
@@ -72,6 +70,7 @@ public final class RealtimeAudioTranslation extends WebSocketListener {
     @Nullable private ScheduledFuture<?> scheduledPump;
     private long nextPumpAtMs = Long.MAX_VALUE;
     private final long openedAtMs;
+    private long connectionStartedAtMs;
     private volatile long playbackPositionUs = C.TIME_UNSET;
     private volatile long finishingAtMs = -1;
     private volatile long finishSentAtMs = -1;
@@ -81,7 +80,7 @@ public final class RealtimeAudioTranslation extends WebSocketListener {
     private final AudioCaptionBuffer captions;
     @Nullable private volatile AudioClock audioClock;
     @Nullable private WebSocket socket;
-    private boolean connecting;
+    @Nullable private volatile Connection connection;
     private String captionSource = "";
     private long lastCaptionAtMs;
     private int lastCaptionStreamTimeMs = -1;
@@ -100,28 +99,10 @@ public final class RealtimeAudioTranslation extends WebSocketListener {
     }
 
     RealtimeAudioTranslation(WebSocket.Factory factory, AudioTranslationService.Selection selection, TranslationPcmBuffer queue, AudioFormat format, boolean collectTranscript) {
-        this(factory, selection, queue, format, captionConverter(selection.targetLanguage()), collectTranscript);
-    }
-
-    private static UnaryOperator<String> captionConverter(String language) {
-        return switch (language) {
-            case "zh-TW" -> text -> CONVERTER.join().convert(text);
-            case "zh-CN" -> text -> CONVERTER.join().toSimplified(text);
-            default -> UnaryOperator.identity();
-        };
-    }
-
-    RealtimeAudioTranslation(WebSocket.Factory factory, AudioTranslationService.Selection selection,
-                             TranslationPcmBuffer queue, AudioFormat format, UnaryOperator<String> convertCaption) {
-        this(factory, selection, queue, format, convertCaption, false);
-    }
-
-    private RealtimeAudioTranslation(WebSocket.Factory factory, AudioTranslationService.Selection selection,
-                                     TranslationPcmBuffer queue, AudioFormat format, UnaryOperator<String> convertCaption, boolean collectTranscript) {
         this.factory = factory;
-        this.convertCaption = convertCaption;
         this.transcript = collectTranscript ? new Transcript() : null;
         this.service = selection.service();
+        this.convertToTraditional = "zh-TW".equals(selection.targetLanguage()) && (service == AudioTranslationService.OPENAI || service == AudioTranslationService.DOUBAO);
         this.protocol = selection.protocol();
         this.captions = new AudioCaptionBuffer();
         this.queue = queue;
@@ -130,6 +111,7 @@ public final class RealtimeAudioTranslation extends WebSocketListener {
         int frameBytes = protocol.sampleRate() * 2 * protocol.frameDurationMs() / 1000;
         this.audioFrame = frameBytes == 0 ? null : new byte[frameBytes];
         this.openedAtMs = SystemClock.elapsedRealtime();
+        this.connectionStartedAtMs = openedAtMs;
         queue.setInputListener(audioInputListener);
         requestPump();
     }
@@ -169,7 +151,11 @@ public final class RealtimeAudioTranslation extends WebSocketListener {
     }
 
     String getCompletedTranslation() {
-        return transcript == null ? "" : convertCaption.apply(transcript.text());
+        return transcript == null ? "" : convertCaption(transcript.text());
+    }
+
+    private String convertCaption(String text) {
+        return convertToTraditional ? Trans.s2t(false, text) : text;
     }
 
     boolean isReady() {
@@ -235,6 +221,7 @@ public final class RealtimeAudioTranslation extends WebSocketListener {
 
     private void cancelConnection() {
         stopPump();
+        connection = null;
         if (socket != null) {
             socket.cancel();
             socket = null;
@@ -271,21 +258,26 @@ public final class RealtimeAudioTranslation extends WebSocketListener {
         long end = finishingAtMs;
         long sentAt = finishSentAtMs;
         if (sentAt >= 0) {
-            if (now - sentAt >= FINISH_RESPONSE_TIMEOUT_MS) completeFinish(false, "finish_response");
+            if (now - sentAt >= FINISH_RESPONSE_TIMEOUT_MS) onFinishTimeout();
         } else if (end >= 0 && now - end >= DRAIN_TIMEOUT_MS) {
             completeFinish(false, "pcm_drain");
         } else if (queue.hasOverflowed()) {
             fail(AudioTranslationProtocol.Type.FAILED, "pcm_overflow", 0);
-        } else if (!ready && now - openedAtMs >= CONNECT_TIMEOUT_MS) {
+        } else if (!ready && now - connectionStartedAtMs >= CONNECT_TIMEOUT_MS) {
             fail(AudioTranslationProtocol.Type.FAILED, "connect_timeout", 0);
         } else {
             pumpInput(end >= 0);
         }
     }
 
+    private void onFinishTimeout() {
+        if (protocol.acknowledgesFinish()) completeFinish(false, "finish_response");
+        else onFinished();
+    }
+
     private void pumpInput(boolean finishing) throws IOException {
-        if (!connecting) openConnection();
-        if (!ready) return;
+        if (socket == null) openConnection();
+        if (!ready || connection == null) return;
         sendAudio(finishing);
         if (finishing && queue.peek() == null) sendFinish();
     }
@@ -303,7 +295,7 @@ public final class RealtimeAudioTranslation extends WebSocketListener {
     private long nextPumpTimeMs() {
         if (finishSentAtMs >= 0) return finishSentAtMs + FINISH_RESPONSE_TIMEOUT_MS;
         long deadlineMs = finishingAtMs < 0 ? Long.MAX_VALUE : finishingAtMs + DRAIN_TIMEOUT_MS;
-        return ready ? deadlineMs : Math.min(deadlineMs, openedAtMs + CONNECT_TIMEOUT_MS);
+        return ready ? deadlineMs : Math.min(deadlineMs, connectionStartedAtMs + CONNECT_TIMEOUT_MS);
     }
 
     private void onScheduledPump() {
@@ -318,9 +310,10 @@ public final class RealtimeAudioTranslation extends WebSocketListener {
             fail(AudioTranslationProtocol.Type.LIMIT, "retry_after", 429);
             return;
         }
-        connecting = true;
         Log.i(TAG, logPrefix() + " stage=connect");
-        socket = factory.newWebSocket(request, this);
+        Connection attempt = new Connection();
+        connection = attempt;
+        socket = factory.newWebSocket(request, attempt);
     }
 
     private void sendAudio(boolean finishing) throws IOException {
@@ -387,7 +380,7 @@ public final class RealtimeAudioTranslation extends WebSocketListener {
     }
 
     private void sendFinish() throws IOException {
-        if (!isActive() || socket == null || !flushAudioFrame()) return;
+        if (!isActive() || connection == null || socket == null || !flushAudioFrame()) return;
         if (!encoderFinished) {
             encoderFinished = true;
             queueEncodedAudio(encoder.finish());
@@ -397,9 +390,10 @@ public final class RealtimeAudioTranslation extends WebSocketListener {
             if (!sendFinalAudioFrame()) return;
             audioFrameBytes = 0;
         }
+        if (connection == null) return;
         finishSentAtMs = SystemClock.elapsedRealtime();
         Log.i(TAG, logPrefix() + " stage=finish_sent");
-        if (!protocol.finishAudio(socket)) fail(AudioTranslationProtocol.Type.FAILED, "finish_send", 0);
+        if (!protocol.finishAudio(socket) && connection != null) fail(AudioTranslationProtocol.Type.FAILED, "finish_send", 0);
     }
 
     private boolean sendFinalAudioFrame() throws IOException {
@@ -454,9 +448,9 @@ public final class RealtimeAudioTranslation extends WebSocketListener {
     }
 
     private boolean sendEncodedAudio(byte[] pcm) throws IOException {
-        if (socket == null || !isActive()) return false;
+        if (connection == null || socket == null || !isActive()) return false;
         if (socket.queueSize() < MAX_SEND_QUEUE_BYTES && protocol.sendAudio(socket, pcm)) return true;
-        fail(AudioTranslationProtocol.Type.FAILED, "audio_send", 0);
+        if (connection != null) fail(AudioTranslationProtocol.Type.FAILED, "audio_send", 0);
         return false;
     }
 
@@ -467,9 +461,7 @@ public final class RealtimeAudioTranslation extends WebSocketListener {
         requestPump();
     }
 
-    @Override
-    public void onOpen(@NonNull WebSocket webSocket, @NonNull Response response) {
-        if (!isActive()) return;
+    private void startConnection(WebSocket webSocket) {
         try {
             if (!protocol.start(webSocket)) fail(AudioTranslationProtocol.Type.FAILED, "socket_setup", 0);
         } catch (IOException | RuntimeException e) {
@@ -477,35 +469,43 @@ public final class RealtimeAudioTranslation extends WebSocketListener {
         }
     }
 
-    @Override
-    public void onMessage(@NonNull WebSocket webSocket, @NonNull String message) {
-        if (isActive()) readEvent(message);
-    }
-
-    @Override
-    public void onMessage(@NonNull WebSocket webSocket, @NonNull ByteString message) {
-        if (isActive()) readEvent(message);
-    }
-
-    private void readEvent(Object message) {
+    private void readEvent(WebSocket webSocket, Object message) {
         try {
             AudioTranslationProtocol.Event event = message instanceof String text ? protocol.read(text) : protocol.read((ByteString) message);
-            if (event != null) dispatchEvent(event);
+            if (event != null) dispatchEvent(webSocket, event);
         } catch (IOException | RuntimeException e) {
             fail(AudioTranslationProtocol.Type.FAILED, "message_" + e.getClass().getSimpleName(), 0);
         }
     }
 
-    private void dispatchEvent(AudioTranslationProtocol.Event event) throws IOException {
+    private void dispatchEvent(WebSocket webSocket, AudioTranslationProtocol.Event event) throws IOException {
         switch (event.type()) {
             case READY -> onReady();
             case NEW_SEGMENT -> onNewSegment();
             case APPEND, FINAL -> appendSubtitle(event);
             case CAPTION -> onTimedCaption(Objects.requireNonNull(event.caption()));
             case FINISHED -> onFinished();
+            case RECONNECT -> scheduleReconnect(webSocket);
             case FAILED, ACCESS, LIMIT -> fail(event.type(), "provider", event.code());
             case UPDATE -> throw new IOException("Unexpected translation update event");
         }
+    }
+
+    private void scheduleReconnect(WebSocket webSocket) {
+        if (!ready || isFinishing()) return;
+        connection = null;
+        WORKER.execute(() -> reconnect(webSocket));
+    }
+
+    private void reconnect(WebSocket previous) {
+        if (!isActive() || socket != previous) return;
+        onNewSegment();
+        ready = false;
+        socket = null;
+        finishSentAtMs = -1;
+        connectionStartedAtMs = SystemClock.elapsedRealtime();
+        previous.close(1000, null);
+        pumpAudio();
     }
 
     private void onTimedCaption(AudioTranslationProtocol.TimedCaption caption) {
@@ -554,13 +554,13 @@ public final class RealtimeAudioTranslation extends WebSocketListener {
         captionSource = (append ? captionSource + incoming : incoming).stripLeading();
         lastCaptionWasFinal = event.type() == AudioTranslationProtocol.Type.FINAL;
         if (captionSource.isBlank()) return;
-        String text = convertCaption.apply(captionSource.stripTrailing());
+        String text = convertCaption(captionSource.stripTrailing());
         int state = sessionState.get();
         if (state == ACTIVE || isFinishOutcome(state)) {
             long positionUs = captionPositionUs(event.sourceEndTimeMs());
             lastCaptionAtMs = SystemClock.elapsedRealtime();
             lastCaptionStreamTimeMs = event.streamTimeMs();
-            if (!text.isBlank()) recordFirstCaption(positionUs, lastCaptionAtMs - now);
+            recordFirstCaption(positionUs, lastCaptionAtMs - now);
             captions.update(text, positionUs, lastCaptionAtMs, event.type());
         }
     }
@@ -641,16 +641,42 @@ public final class RealtimeAudioTranslation extends WebSocketListener {
         return !text.isEmpty() && "。！？!?".indexOf(text.charAt(text.length() - 1)) >= 0;
     }
 
-    @Override
-    public void onClosing(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
-        fail(AudioTranslationProtocol.Type.FAILED, "socket_close", code);
-    }
-
-    @Override
-    public void onFailure(@NonNull WebSocket webSocket, @NonNull Throwable failure, @Nullable Response response) {
+    private void onConnectionFailed(Throwable failure, @Nullable Response response) {
         int status = response == null ? 0 : response.code();
         if (service.isCustom() && status == 429 && response != null) TranslationRetryAfter.record(protocol.request().url(), response.headers());
         fail(TranslationMessages.error(status), response == null ? "socket_" + failure.getClass().getSimpleName() : "socket_http", status);
+    }
+
+    private final class Connection extends WebSocketListener {
+
+        private boolean isCurrent() {
+            return connection == this && isActive();
+        }
+
+        @Override
+        public void onOpen(@NonNull WebSocket webSocket, @NonNull Response response) {
+            if (isCurrent()) startConnection(webSocket);
+        }
+
+        @Override
+        public void onMessage(@NonNull WebSocket webSocket, @NonNull String message) {
+            if (isCurrent()) readEvent(webSocket, message);
+        }
+
+        @Override
+        public void onMessage(@NonNull WebSocket webSocket, @NonNull ByteString message) {
+            if (isCurrent()) readEvent(webSocket, message);
+        }
+
+        @Override
+        public void onClosing(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
+            if (isCurrent()) fail(AudioTranslationProtocol.Type.FAILED, "socket_close", code);
+        }
+
+        @Override
+        public void onFailure(@NonNull WebSocket webSocket, @NonNull Throwable failure, @Nullable Response response) {
+            if (isCurrent()) onConnectionFailed(failure, response);
+        }
     }
 
     private int errorResource(AudioTranslationProtocol.Type error, int code) {

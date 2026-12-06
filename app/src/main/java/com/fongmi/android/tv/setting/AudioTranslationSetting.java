@@ -137,9 +137,8 @@ public final class AudioTranslationSetting {
     private static Stream<ServiceOption> options() {
         SharedPreferences values = preferences();
         CustomTranslationSetting custom = CustomTranslationSetting.current();
-        List<String> priority = custom.priority(Mode.AUDIO);
-        List<AudioTranslationService> order = custom.usesConfiguredOrder(Mode.AUDIO) ? TranslationServiceOrder.configured(priority, AudioTranslationService::find) : getPriority(values, priority);
-        return order.stream().filter(service -> custom.allowsService(Mode.AUDIO, service.name())).map(service -> resolveOption(values, service, custom, null));
+        return TranslationServiceOrder.visibleServices(custom, Mode.AUDIO, values.getString(PRIORITY, ""), AudioTranslationService.values(), AudioTranslationService::find, service -> service.label)
+                .map(service -> resolveOption(values, service, custom, null));
     }
 
     public static ServiceOption getOption(AudioTranslationService service) {
@@ -160,7 +159,18 @@ public final class AudioTranslationSetting {
         String key = provider.getKey();
         if (credentials.key().isEmpty() && !key.isEmpty()) credentials = new Credentials(key, "");
         if (credentials.key().isEmpty() && service == AudioTranslationService.OPENAI) credentials = getOpenAiCredentials(config.getSubtitleTranslation());
+        if (service == AudioTranslationService.GEMINI) return resolveGemini(config.getSubtitleTranslation(), provider, credentials, enabled);
         return new ServiceOption(service, credentials, enabled, "");
+    }
+
+    private static ServiceOption resolveGemini(Group subtitles, Provider provider, Credentials credentials, boolean enabled) {
+        Config shared = SubtitleTranslationSetting.getConfig(SubtitleTranslationSetting.Service.GEMINI, subtitles);
+        var url = shared.getUrl();
+        boolean official = url != null && url.isHttps() && url.port() == 443 && "generativelanguage.googleapis.com".equals(url.host());
+        if (credentials.key().isEmpty() && official && shared.validate() == null) credentials = new Credentials(shared.key(), "");
+        String model = provider.getModel();
+        if (model.isEmpty() && official) model = shared.getModel();
+        return new ServiceOption(AudioTranslationService.GEMINI, credentials, enabled, model);
     }
 
     private static ServiceOption resolveCustomOption(CustomTranslationSetting custom, @Nullable Credentials draft) {
@@ -179,12 +189,6 @@ public final class AudioTranslationSetting {
         String audioModel = provider.getModel();
         String model = audioModel.isEmpty() ? shared.getModel() : audioModel;
         return new ServiceOption(AudioTranslationService.CLOUDFLARE, credentials, enabled, model);
-    }
-
-    private static List<AudioTranslationService> getPriority(SharedPreferences values, List<String> defaults) {
-        String saved = values.getString(PRIORITY, null);
-        List<String> priority = saved == null ? defaults : TranslationServiceOrder.parsePreference(saved);
-        return TranslationServiceOrder.resolve(priority, AudioTranslationService.values(), AudioTranslationService::find, service -> service.label);
     }
 
     public static void putPriority(List<AudioTranslationService> services) {
@@ -252,6 +256,7 @@ public final class AudioTranslationSetting {
     public static Config prefetchConfig(AudioTranslationService.Selection selection) {
         if (selection.service() == AudioTranslationService.CUSTOM) return CustomTranslationSetting.config(selection.account(), selection.key());
         if (selection.service() == AudioTranslationService.CLOUDFLARE) return cloudflareConfig(selection.account(), selection.key(), selection.model());
+        if (selection.service() == AudioTranslationService.GEMINI) return new Config(SubtitleTranslationSetting.Service.GEMINI, "", selection.key(), selection.model());
         return new Config(SubtitleTranslationSetting.Service.OPENAI, "", selection.key(), "");
     }
 
