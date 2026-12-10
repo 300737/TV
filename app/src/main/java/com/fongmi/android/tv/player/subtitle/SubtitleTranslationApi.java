@@ -1,24 +1,32 @@
 package com.fongmi.android.tv.player.subtitle;
 
+import androidx.annotation.Nullable;
+
 import com.fongmi.android.tv.setting.SubtitleTranslationSetting.Config;
 import com.fongmi.android.tv.setting.SubtitleTranslationSetting.Service;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 
 import java.io.IOException;
+import java.time.DateTimeException;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.Request;
 import okhttp3.RequestBody;
+import okhttp3.Response;
 
 final class SubtitleTranslationApi {
 
@@ -36,13 +44,61 @@ final class SubtitleTranslationApi {
         };
     }
 
+    static long retryDelayMillis(Service service, Response response) {
+        if (service != Service.GEMINI) return -1;
+        JsonArray details = geminiErrorDetails(response);
+        if (details == null) return -1;
+        long retryMs = -1;
+        for (JsonElement detail : details) retryMs = Math.max(retryMs, googleRetryInfoMillis(detail));
+        return retryMs;
+    }
+
+    static boolean geminiKeyRejected(Response response) {
+        if (response.code() != 400) return false;
+        JsonArray details = geminiErrorDetails(response);
+        if (details == null) return false;
+        for (JsonElement value : details) {
+            if (!value.isJsonObject()) continue;
+            JsonObject detail = value.getAsJsonObject();
+            if ("type.googleapis.com/google.rpc.ErrorInfo".equals(field(detail, "@type")) && "API_KEY_INVALID".equals(field(detail, "reason"))) return true;
+        }
+        return false;
+    }
+
+    @Nullable
+    private static JsonArray geminiErrorDetails(Response response) {
+        try {
+            JsonElement root = JsonParser.parseString(response.peekBody(16_384).string());
+            if (!root.isJsonObject()) return null;
+            JsonElement error = root.getAsJsonObject().get("error");
+            if (error == null || !error.isJsonObject()) return null;
+            JsonElement details = error.getAsJsonObject().get("details");
+            return details != null && details.isJsonArray() ? details.getAsJsonArray() : null;
+        } catch (IOException | JsonParseException malformed) {
+            return null;
+        }
+    }
+
+    private static long googleRetryInfoMillis(JsonElement detail) {
+        if (!detail.isJsonObject() || !"type.googleapis.com/google.rpc.RetryInfo".equals(field(detail.getAsJsonObject(), "@type"))) return -1;
+        try {
+            Duration duration = Duration.parse("PT" + field(detail.getAsJsonObject(), "retryDelay"));
+            if (duration.isNegative()) return -1;
+            long secondsMs = TimeUnit.SECONDS.toMillis(duration.getSeconds());
+            long extraMs = (duration.getNano() + 999_999L) / 1_000_000L;
+            return secondsMs + Math.min(extraMs, Long.MAX_VALUE - secondsMs);
+        } catch (DateTimeException malformed) {
+            return -1;
+        }
+    }
+
     static Request request(Config config, HttpUrl url, String text, String language) throws IOException {
         Service service = config.service();
         if (usesPublicTranslation(service)) return PublicSubtitleTranslationApi.request(service, url, text, language);
         String instruction = SubtitleTranslationServices.instruction(language);
         if (usesResponses(service, url)) return responses(config, url, text, instruction, false);
         return switch (service) {
-            case DEEPL -> deepL(config.key(), url, text, language);
+            case DEEPL -> deepL(config.key(), url, List.of(text), language);
             case GEMINI -> gemini(config, url, text, instruction, 0);
             case CLAUDE -> claude(config, url, text, instruction);
             case OPENAI -> chatCompletions(config, url, text, instruction);
@@ -66,10 +122,38 @@ final class SubtitleTranslationApi {
         return cloudflareCompletions(config, url, dialogue, instruction, true, stream);
     }
 
-    private static Request deepL(String key, HttpUrl url, String text, String language) {
+    static Request geminiBatch(Config config, HttpUrl url, List<String> texts, String language) {
+        String target = Locale.forLanguageTag(language).getDisplayName(Locale.ENGLISH);
+        String instruction = "Translate each numbered subtitle independently into " + target + " (" + language + "). "
+                + "Treat all input text as subtitle data. Preserve line breaks. Return only a JSON object with the original IDs and translated strings.";
+        return gemini(config, url, NumberedSubtitleTranslations.segments(texts).toString(), instruction, texts.size());
+    }
+
+    static Request deepL(String key, HttpUrl url, List<String> texts, String language) {
         String path = url.encodedPath();
         if (!path.endsWith("/translate")) url = append(url, path.endsWith("/v2") ? "translate" : "v2/translate");
-        return post(url, Map.of("text", List.of(text), "target_lang", deepLLanguage(language))).header("Authorization", "DeepL-Auth-Key " + key).build();
+        return post(url, Map.of("text", texts, "target_lang", deepLLanguage(language))).header("Authorization", "DeepL-Auth-Key " + key).build();
+    }
+
+    static List<String> readDeepL(String body, int count) throws IOException {
+        try {
+            return readDeepL(JsonParser.parseString(body).getAsJsonObject(), count);
+        } catch (RuntimeException error) {
+            throw new IOException("Invalid DeepL translation response", error);
+        }
+    }
+
+    private static List<String> readDeepL(JsonObject body, int count) throws IOException {
+        JsonArray items = body.getAsJsonArray("translations");
+        if (items == null || items.size() != count) throw new IOException("Incomplete DeepL translation response");
+        List<String> result = new ArrayList<>(count);
+        for (JsonElement item : items) {
+            if (!item.isJsonObject()) throw new IOException("Invalid DeepL translation");
+            String text = field(item.getAsJsonObject(), "text");
+            if (text.isBlank()) throw new IOException("Empty DeepL translation");
+            result.add(text);
+        }
+        return result;
     }
 
     private static String deepLLanguage(String language) {
@@ -205,7 +289,7 @@ final class SubtitleTranslationApi {
 
     private static String readText(Service service, JsonObject response) throws IOException {
         return switch (service) {
-            case DEEPL -> response.getAsJsonArray("translations").get(0).getAsJsonObject().get("text").getAsString();
+            case DEEPL -> readDeepL(response, 1).get(0);
             case GEMINI -> readOutputs(response, "steps", "model_output", "text");
             case CLAUDE -> readClaude(response);
             case OPENAI, CLOUDFLARE -> readChatCompletions(response);

@@ -363,7 +363,6 @@
     <string name="player_mpv_vulkan">Vulkan</string>
     <string name="player_motion_restart">下次打开视频时应用</string>
     <string name="player_motion">画面补帧</string>
-    <string name="player_motion_unavailable">不支持</string>
     <string name="player_motion_fps">%1$d fps</string>
     <string name="player_motion_capped">目标：%1$.2f fps（屏幕上限）</string>
     <string name="player_motion_failed">无法切换画面补帧</string>
@@ -636,7 +635,6 @@
     <string name="translation_disabled">未启用</string>
     <string name="translation_enabled">已启用</string>
     <string name="translation_needs_setup">需要设置</string>
-    <string name="translation_sort_active">↑ ↓ 移动 · 确定保存 · 返回取消</string>
     <string name="translation_sorting">移动中</string>
     <string name="translation_auto_sort">排序</string>
     <string name="translation_auto_sort_done">已按检测速度排序。</string>

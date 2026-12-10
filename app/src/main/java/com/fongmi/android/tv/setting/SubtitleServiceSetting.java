@@ -2,11 +2,15 @@ package com.fongmi.android.tv.setting;
 
 import android.content.SharedPreferences;
 
+import androidx.annotation.Nullable;
+
+import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.github.catvod.utils.Prefers;
 
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 
 public final class SubtitleServiceSetting {
@@ -15,7 +19,16 @@ public final class SubtitleServiceSetting {
 
     public static List<Option> getOptions() {
         var config = VodConfig.get().getService();
-        return Arrays.stream(Service.values()).map(service -> getOption(service, config.getSubtitleToken(service.name()))).toList();
+        Comparator<Service> order = Comparator.comparing(SubtitleServiceSetting::hasChineseName).reversed()
+                .thenComparing(service -> service.needsToken)
+                .thenComparing(TranslationServiceOrder.byDisplayName(service -> service.label));
+        return Arrays.stream(Service.values()).sorted(order)
+                .map(service -> getOption(service, config.getSubtitleToken(service.name()))).toList();
+    }
+
+    private static boolean hasChineseName(Service service) {
+        String name = App.get().getString(service.label);
+        return name.codePoints().anyMatch(codePoint -> Character.UnicodeScript.of(codePoint) == Character.UnicodeScript.HAN);
     }
 
     public static List<Option> getReadyOptions() {
@@ -32,14 +45,20 @@ public final class SubtitleServiceSetting {
         return new Option(service, enabled, token);
     }
 
-    public static boolean canEnable(Service service, String token) {
+    public static boolean canEnable(Service service, @Nullable String editedToken) {
         String configuredToken = VodConfig.get().getService().getSubtitleToken(service.name());
-        return service.isTokenValid(getEffectiveToken(service, token.trim(), configuredToken));
+        String localToken = editedToken == null ? getToken(service) : editedToken.trim();
+        return service.isTokenValid(getEffectiveToken(service, localToken, configuredToken));
     }
 
-    public static void put(Service service, boolean enabled, String token) {
+    public static void put(Service service, boolean enabled, @Nullable String editedToken) {
         SharedPreferences.Editor editor = Prefers.getPrefers().edit().putBoolean(service.preference("enabled"), enabled);
-        if (service.needsToken) editor.putString(getTokenKey(service), token.trim());
+        if (service.needsToken && editedToken != null) {
+            String key = getTokenKey(service);
+            String token = editedToken.trim();
+            if (token.isEmpty()) editor.remove(key);
+            else editor.putString(key, token);
+        }
         editor.apply();
     }
 
@@ -90,7 +109,7 @@ public final class SubtitleServiceSetting {
 
         private boolean isTokenValid(String token) {
             if (needsToken && token.isEmpty()) return false;
-            if (this == OPENSUBTITLES || this == SUBSOURCE) return token.chars().allMatch(value -> value >= 32 && value < 127);
+            if (this == ASSRT || this == OPENSUBTITLES || this == SUBSOURCE) return token.chars().allMatch(value -> value >= 32 && value < 127);
             return true;
         }
     }

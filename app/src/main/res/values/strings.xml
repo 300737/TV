@@ -367,7 +367,6 @@
     <string name="player_mpv_vulkan">Vulkan</string>
     <string name="player_motion_restart">Applies the next time you open a video</string>
     <string name="player_motion">Frame interpolation</string>
-    <string name="player_motion_unavailable">Unavailable</string>
     <string name="player_motion_fps">%1$d fps</string>
     <string name="player_motion_capped">Target: %1$.2f fps (display limit)</string>
     <string name="player_motion_failed">Unable to change interpolation</string>
@@ -663,7 +662,6 @@
     <string name="translation_disabled">Off</string>
     <string name="translation_enabled">On</string>
     <string name="translation_needs_setup">Setup required</string>
-    <string name="translation_sort_active">↑ ↓ Move · OK Save · Back Cancel</string>
     <string name="translation_sorting">Moving</string>
     <string name="translation_auto_sort">Sort</string>
     <string name="translation_auto_sort_done">Services sorted by response time.</string>

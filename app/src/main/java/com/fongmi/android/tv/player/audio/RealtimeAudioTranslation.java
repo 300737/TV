@@ -10,6 +10,7 @@ import androidx.media3.common.audio.AudioProcessor.AudioFormat;
 
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.utils.TranslationRetryAfter;
+import com.github.catvod.net.OkHttp;
 import com.github.catvod.utils.Trans;
 
 import java.io.IOException;
@@ -23,6 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongConsumer;
 
+import okhttp3.Dispatcher;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -48,7 +50,7 @@ public final class RealtimeAudioTranslation {
     private static final long MAX_AUDIO_DELAY_US = 1_500_000;
     private static final long PCM_CLOCK_TOLERANCE_US = 2_000;
     private static final ScheduledThreadPoolExecutor WORKER = createWorker();
-    private static final OkHttpClient CLIENT = new OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).pingInterval(15, TimeUnit.SECONDS).build();
+    private static final OkHttpClient CLIENT = OkHttp.noRedirectBuilder().dispatcher(new Dispatcher()).pingInterval(15, TimeUnit.SECONDS).build();
 
     private final WebSocket.Factory factory;
     private final TranslationPcmBuffer queue;
@@ -76,6 +78,8 @@ public final class RealtimeAudioTranslation {
     private volatile long finishSentAtMs = -1;
     private volatile boolean receivingCaption;
     private volatile boolean ready;
+    private volatile boolean blockedByRetryAfter;
+    private volatile boolean pcmOverflow;
     private volatile long firstTranslationAtNanos = C.TIME_UNSET;
     private final AudioCaptionBuffer captions;
     @Nullable private volatile AudioClock audioClock;
@@ -189,6 +193,22 @@ public final class RealtimeAudioTranslation {
         return Math.max(0, sessionState.get());
     }
 
+    boolean hasReceivedTranslation() {
+        return firstTranslationAtNanos != C.TIME_UNSET;
+    }
+
+    boolean wasBlockedByRetryAfter() {
+        return blockedByRetryAfter;
+    }
+
+    long retryAfterMs() {
+        return service.isCustom() ? TranslationRetryAfter.remainingMillis(protocol.request().url()) : 0;
+    }
+
+    boolean hasPcmOverflow() {
+        return pcmOverflow;
+    }
+
     boolean hasInputDiscontinuity() {
         return sessionState.get() == INPUT_DISCONTINUITY;
     }
@@ -262,6 +282,7 @@ public final class RealtimeAudioTranslation {
         } else if (end >= 0 && now - end >= DRAIN_TIMEOUT_MS) {
             completeFinish(false, "pcm_drain");
         } else if (queue.hasOverflowed()) {
+            pcmOverflow = true;
             fail(AudioTranslationProtocol.Type.FAILED, "pcm_overflow", 0);
         } else if (!ready && now - connectionStartedAtMs >= CONNECT_TIMEOUT_MS) {
             fail(AudioTranslationProtocol.Type.FAILED, "connect_timeout", 0);
@@ -307,6 +328,7 @@ public final class RealtimeAudioTranslation {
     private void openConnection() {
         Request request = protocol.request();
         if (service.isCustom() && TranslationRetryAfter.isWaiting(request.url())) {
+            blockedByRetryAfter = true;
             fail(AudioTranslationProtocol.Type.LIMIT, "retry_after", 429);
             return;
         }

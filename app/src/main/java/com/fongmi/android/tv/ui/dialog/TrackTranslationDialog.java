@@ -37,7 +37,6 @@ import com.fongmi.android.tv.setting.AudioTranslationSetting;
 import com.fongmi.android.tv.setting.SubtitleTranslationSetting;
 import com.fongmi.android.tv.ui.activity.PlaybackActivity;
 import com.fongmi.android.tv.utils.Notify;
-import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.SliderUtil;
 import com.fongmi.android.tv.utils.SubtitleOffsetUtil;
 import com.fongmi.android.tv.utils.Util;
@@ -523,10 +522,10 @@ public final class TrackTranslationDialog {
             if (fromUser) setAudioOffset(offset, Math.round(value));
         });
         View reset = PlaybackDialog.addActionRow(binding.options, activity.getText(R.string.subtitle_offset_reset), view -> setAudioOffset(offset, 0));
-        alignAudioOffset(offset, reset);
+        layoutAudioOffset(offset, reset);
     }
 
-    private static void alignAudioOffset(ViewSettingSliderBinding offset, View reset) {
+    private static void layoutAudioOffset(ViewSettingSliderBinding offset, View reset) {
         int start = reset.getPaddingStart();
         int end = reset.getPaddingEnd();
         View labels = (View) offset.title.getParent();
@@ -537,6 +536,17 @@ public final class TrackTranslationDialog {
         margins.setMarginStart(start - trackInset);
         margins.setMarginEnd(end - trackInset);
         offset.slider.setLayoutParams(margins);
+
+        if (Util.isLeanback()) spaceLeanbackAudioOffset(offset.getRoot(), reset);
+    }
+
+    private static void spaceLeanbackAudioOffset(View offset, View reset) {
+        ViewGroup.MarginLayoutParams offsetMargins = (ViewGroup.MarginLayoutParams) offset.getLayoutParams();
+        offsetMargins.topMargin = reset.getResources().getDimensionPixelSize(R.dimen.playback_dialog_spacing);
+        offset.setLayoutParams(offsetMargins);
+        ViewGroup.MarginLayoutParams resetMargins = (ViewGroup.MarginLayoutParams) reset.getLayoutParams();
+        resetMargins.topMargin = 0;
+        reset.setLayoutParams(resetMargins);
     }
 
     private void setAudioOffset(ViewSettingSliderBinding offset, long valueMs) {
@@ -613,14 +623,14 @@ public final class TrackTranslationDialog {
 
     private void updateTranslationStatus() {
         boolean root = history.isEmpty();
-        bindTranslationStatus(binding, stop, root ? translationStatus() : "", root && playbackState.active());
+        bindTranslationStatus(binding, stop, root ? translationStatus() : "", root && playbackState.active(), audioTrack);
     }
 
-    static void bindTranslationStatus(DialogSubtitleTranslationBinding binding, View stop, String status, boolean active) {
+    static void bindTranslationStatus(DialogSubtitleTranslationBinding binding, View stop, String status, boolean active, boolean audioTrack) {
         boolean restoreFocus = !active && stop.hasFocus();
         if (!TextUtils.equals(binding.description.getText(), status)) binding.description.setText(status);
         binding.description.setVisibility(status.isEmpty() ? View.GONE : View.VISIBLE);
-        updateStopAction(binding, active);
+        updateStopAction(binding, active, audioTrack);
         View first = binding.options.getChildAt(0);
         if (first != null) {
             first.setNextFocusUpId(active ? R.id.stop : View.NO_ID);
@@ -628,12 +638,13 @@ public final class TrackTranslationDialog {
         }
     }
 
-    private static void updateStopAction(DialogSubtitleTranslationBinding binding, boolean active) {
+    private static void updateStopAction(DialogSubtitleTranslationBinding binding, boolean active, boolean audioTrack) {
         int visibility = active ? View.VISIBLE : View.GONE;
         if (binding.statusAction.getVisibility() == visibility) return;
         binding.statusAction.setVisibility(visibility);
         View options = binding.options;
-        int spacing = active ? PlaybackDialog.getActionSpacing(options) : options.getResources().getDimensionPixelSize(R.dimen.playback_dialog_spacing);
+        boolean spaceActions = active && !(audioTrack && Util.isLeanback());
+        int spacing = spaceActions ? PlaybackDialog.getActionSpacing(options) : options.getResources().getDimensionPixelSize(R.dimen.playback_dialog_spacing);
         options.setPaddingRelative(options.getPaddingStart(), spacing, options.getPaddingEnd(), options.getPaddingBottom());
     }
 
@@ -732,8 +743,8 @@ public final class TrackTranslationDialog {
         }
 
         @Override
-        protected int getMaxHeight() {
-            return ResUtil.getScreenHeight() / 2;
+        protected boolean limitsHeightToHalf() {
+            return true;
         }
 
         @Override
@@ -767,11 +778,6 @@ public final class TrackTranslationDialog {
         @Override
         protected ViewBinding getBinding(@NonNull LayoutInflater inflater, @Nullable ViewGroup container) {
             return DialogSubtitleTranslationBinding.inflate(inflater, container, false);
-        }
-
-        @Override
-        protected int getWidth() {
-            return PlaybackDialog.getSideSheetWidth();
         }
 
         @Override

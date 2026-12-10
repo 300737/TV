@@ -37,5 +37,17 @@ interface SubtitleTranslationProvider {
     }
 
     final class RateLimitedException extends IOException {
+
+        final long retryDelayMs;
+        final boolean requestAttempted;
+
+        RateLimitedException() {
+            this(-1, true);
+        }
+
+        RateLimitedException(long retryDelayMs, boolean requestAttempted) {
+            this.retryDelayMs = retryDelayMs;
+            this.requestAttempted = requestAttempted;
+        }
     }
 }
