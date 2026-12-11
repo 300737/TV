@@ -13,14 +13,14 @@ import java.util.concurrent.FutureTask;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.function.ToLongFunction;
 
 public final class LiveSubtitleTranslation {
 
-    private static final long SAMPLE_INTERVAL_MS = 150;
     private static final String TAG = "TV-LiveSubtitleTranslation";
+    private static final long MAX_CUE_REQUEST_MS = 2_500;
 
     private final SubtitleTranslationServices.Resolver service;
-    private final Runnable sampler = this::sample;
     @Nullable private Session session;
     @Nullable private Request pending;
 
@@ -51,30 +51,25 @@ public final class LiveSubtitleTranslation {
         if (current.language.equals(language)) return true;
         SubtitleTranslationProvider provider = resolveProvider();
         if (provider == null) return false;
-        App.removeCallbacks(sampler);
-        clearCue();
-        Session next = new Session(provider, language, current.isCurrent, current.input, current.output, current.onStopped, current.pollInput);
-        session = next;
-        readInput(next);
+        session = null;
+        clearCue(current);
+        session = new Session(provider, language, current.isCurrent, current.input, current.remainingCueMs, current.output, current.onStopped);
+        onInputChanged();
         return true;
     }
 
     public boolean start(String language, BooleanSupplier isCurrent, Supplier<String> input, Consumer<String> output, Runnable onReady, Runnable onStopped) {
-        return start(language, isCurrent, input, output, onReady, onStopped, true);
+        return start(language, isCurrent, input, text -> Long.MAX_VALUE, output, onReady, onStopped);
     }
 
-    public boolean startObserved(String language, BooleanSupplier isCurrent, Supplier<String> input, Consumer<String> output, Runnable onReady, Runnable onStopped) {
-        return start(language, isCurrent, input, output, onReady, onStopped, false);
-    }
-
-    private boolean start(String language, BooleanSupplier isCurrent, Supplier<String> input, Consumer<String> output, Runnable onReady, Runnable onStopped, boolean pollInput) {
+    public boolean start(String language, BooleanSupplier isCurrent, Supplier<String> input, ToLongFunction<String> remainingCueMs,
+                         Consumer<String> output, Runnable onReady, Runnable onStopped) {
         SubtitleTranslationProvider provider = resolveProvider();
         if (provider == null) return false;
         cancel();
-        Session next = new Session(provider, language, isCurrent, input, output, onStopped, pollInput);
-        session = next;
+        session = new Session(provider, language, isCurrent, input, remainingCueMs, output, onStopped);
         onReady.run();
-        readInput(next);
+        onInputChanged();
         return true;
     }
 
@@ -88,36 +83,20 @@ public final class LiveSubtitleTranslation {
         }
     }
 
-    private void readInput(Session current) {
-        if (session != current) return;
-        if (current.pollInput) sample();
-        else onInputChanged();
-    }
-
     public void cancelIfStale() {
         if (session != null && !session.isCurrent.getAsBoolean()) cancel();
     }
 
-    public void clearCue() {
+    private void clearCue(@Nullable Session previous) {
         cancelPending();
-        if (session != null) {
-            session.cue = "";
-            session.output.accept("");
-        }
+        if (previous != null) previous.output.accept("");
     }
 
     public void cancel() {
-        App.removeCallbacks(sampler);
         Session previous = session;
-        clearCue();
         session = null;
+        clearCue(previous);
         if (previous != null) previous.onStopped.run();
-    }
-
-    private void sample() {
-        Session current = session;
-        onInputChanged();
-        if (current != null && session == current) App.post(sampler, SAMPLE_INTERVAL_MS);
     }
 
     public void onInputChanged() {
@@ -137,12 +116,15 @@ public final class LiveSubtitleTranslation {
         cancelPending();
         current.cue = text;
         String cached = text.isEmpty() ? "" : current.cache.get(text);
-        current.output.accept(cached == null ? "" : cached);
-        if (cached != null) return;
-        Request request = new Request();
-        request.task = new FutureTask<>(() -> translate(current, request, text), null);
+        if (cached != null) {
+            current.output.accept(cached);
+            return;
+        }
+        long budgetMs = Math.min(MAX_CUE_REQUEST_MS, current.remainingCueMs.applyAsLong(text));
+        Request request = budgetMs > 0 ? new Request(current, text, budgetMs) : null;
         pending = request;
-        new Thread(request.task, "LiveSubtitleTranslation").start();
+        current.output.accept(text);
+        if (request != null && isActiveRequest(current, request)) request.start();
     }
 
     private void translate(Session current, Request request, String text) {
@@ -156,7 +138,8 @@ public final class LiveSubtitleTranslation {
 
     private void publish(Session current, Request request, String text, String translated) {
         if (!isActiveRequest(current, request)) return;
-        pending = null;
+        finishPending();
+        if (request.cancel.remainingMillis() == 0) return;
         current.cache.put(text, translated);
         if (text.equals(current.readCue())) current.output.accept(translated);
         else current.cue = "";
@@ -165,18 +148,18 @@ public final class LiveSubtitleTranslation {
     private void fail(Session current, Request request, String text, Exception error) {
         if (!isActiveRequest(current, request)) return;
         String cue = current.readCue();
-        if (cue == null) {
+        boolean unavailable = current.provider instanceof FallbackSubtitleTranslation fallback ? !fallback.hasUsableProvider() : SubtitleTranslationServices.isPermanentFailure(error);
+        if (unavailable && cue == null) {
+            App.removeCallbacks(request.timeout);
             request.deferredFailure = error;
-        } else if (text.equals(cue)) {
-            stopOnFailure(error);
-        } else {
-            pending = null;
-            current.cue = "";
+            return;
         }
+        finishPending();
+        if (unavailable && text.equals(cue)) stopOnFailure(error);
+        else if (cue != null && !text.equals(cue)) current.cue = "";
     }
 
     private void stopOnFailure(Exception error) {
-        pending = null;
         cancel();
         Log.w(TAG, "Subtitle translation failed: " + error.getClass().getSimpleName());
         Notify.show(SubtitleTranslationServices.errorMessage(error));
@@ -187,10 +170,18 @@ public final class LiveSubtitleTranslation {
     }
 
     private void cancelPending() {
-        if (pending == null) return;
-        pending.cancel.cancel();
-        pending.task.cancel(true);
+        Request request = finishPending();
+        if (request == null) return;
+        request.cancel.cancel();
+        request.task.cancel(true);
+    }
+
+    @Nullable
+    private Request finishPending() {
+        Request request = pending;
         pending = null;
+        if (request != null) App.removeCallbacks(request.timeout);
+        return request;
     }
 
     private static final class Session {
@@ -198,20 +189,21 @@ public final class LiveSubtitleTranslation {
         private final String language;
         private final BooleanSupplier isCurrent;
         private final Supplier<String> input;
+        private final ToLongFunction<String> remainingCueMs;
         private final Consumer<String> output;
         private final Runnable onStopped;
-        private final boolean pollInput;
         private final LruCache<String, String> cache = new LruCache<>(128);
         private String cue = "";
 
-        Session(SubtitleTranslationProvider provider, String language, BooleanSupplier isCurrent, Supplier<String> input, Consumer<String> output, Runnable onStopped, boolean pollInput) {
+        Session(SubtitleTranslationProvider provider, String language, BooleanSupplier isCurrent, Supplier<String> input, ToLongFunction<String> remainingCueMs,
+                Consumer<String> output, Runnable onStopped) {
             this.provider = provider;
             this.language = language;
             this.isCurrent = isCurrent;
             this.input = input;
+            this.remainingCueMs = remainingCueMs;
             this.output = output;
             this.onStopped = onStopped;
-            this.pollInput = pollInput;
         }
 
         @Nullable
@@ -221,9 +213,28 @@ public final class LiveSubtitleTranslation {
         }
     }
 
-    private static final class Request {
-        private final TranslationCancellation cancel = new TranslationCancellation();
-        private FutureTask<Void> task;
+    private final class Request {
+        private final TranslationCancellation cancel;
+        private final Runnable timeout;
+        private final FutureTask<Void> task;
         @Nullable private Exception deferredFailure;
+
+        private Request(Session current, String text, long budgetMs) {
+            this.cancel = new TranslationCancellation(budgetMs);
+            this.timeout = () -> {
+                if (pending == this) cancelPending();
+            };
+            this.task = new FutureTask<>(() -> translate(current, this, text), null);
+        }
+
+        private void start() {
+            long remainingMs = cancel.remainingMillis();
+            if (remainingMs == 0) {
+                finishPending();
+                return;
+            }
+            App.post(timeout, remainingMs);
+            new Thread(task, "LiveSubtitleTranslation").start();
+        }
     }
 }
