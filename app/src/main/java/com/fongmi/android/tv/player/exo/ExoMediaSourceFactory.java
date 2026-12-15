@@ -6,7 +6,6 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
-import androidx.media3.common.MediaSegment;
 import androidx.media3.common.util.PlaybackRequestHeaders;
 import androidx.media3.database.StandaloneDatabaseProvider;
 import androidx.media3.datasource.DataSource;
@@ -32,7 +31,7 @@ import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.extractor.mkv.MatroskaExtractor;
 
 import com.fongmi.android.tv.App;
-import com.fongmi.android.tv.player.media.ConcatenatingUrl;
+import com.fongmi.android.tv.player.extractor.SabrSource;
 import com.fongmi.android.tv.player.media.MediaItemFactory;
 import com.fongmi.android.tv.player.media.PlaybackCacheKey;
 import com.fongmi.android.tv.setting.PreloadSetting;
@@ -40,7 +39,6 @@ import com.fongmi.android.tv.utils.UrlUtil;
 import com.github.catvod.net.OkHttp;
 import com.github.catvod.utils.Auth;
 import com.github.catvod.utils.Path;
-import com.github.catvod.utils.UriUtil;
 
 import java.io.File;
 import java.util.List;
@@ -187,25 +185,25 @@ public class ExoMediaSourceFactory implements MediaSource.Factory {
     @NonNull
     @Override
     public MediaSource createMediaSource(@NonNull MediaItem mediaItem) {
-        List<MediaSegment> segments = ConcatenatingUrl.parse(mediaItem.localConfiguration.uri.toString(), UriUtil::uri);
         DataSource.Factory upstream = createPlaybackDataSource(mediaItem);
-        return libassPlaybackSession.createMediaSource(mediaItem, createDefaultExtractorsFactory(), subtitleTranscriptSession, factories -> {
-            if (segments.isEmpty()) return createConfiguredSource(factories, upstream, mediaItem);
-            return ConcatenatingMediaSource2.createFromSegments(mediaItem, segments, item -> createConfiguredSource(factories, upstream, MediaItemFactory.withProxyConfiguration(item)));
-        });
+        return libassPlaybackSession.createMediaSource(mediaItem, createDefaultExtractorsFactory(), subtitleTranscriptSession, factories ->
+                ConcatenatingMediaSource2.createFromMediaItem(mediaItem, item -> createConfiguredSource(factories, upstream, item == mediaItem ? item : MediaItemFactory.withProxyConfiguration(item))));
     }
 
     private DataSource.Factory createPlaybackDataSource(MediaItem mediaItem) {
         Map<String, String> headers = PlaybackRequestHeaders.from(mediaItem);
         Auth.Context auth = ExoUtil.extractAuth(mediaItem);
         DataSource.Factory upstream = upstreamFactory == null ? createUpstreamDataSourceFactory(headers, auth) : upstreamFactory;
+        if (mediaItem.localConfiguration.tag instanceof SabrSource sabr) return SabrDataSource.wrap(upstream, sabr);
         return ProgressiveIsoCache.withReadOnlyCache(upstream, sourceCache == null ? getCache() : sourceCache, PlaybackCacheKey.create(headers, auth));
     }
 
     private MediaSource createConfiguredSource(LibassPlaybackSession.SourceFactory factories, DataSource.Factory upstream, MediaItem mediaItem) {
-        DataSource.Factory dataSourceFactory = ContentTypeResolvingMediaSource.withManifestReuse(upstream);
+        boolean sabr = mediaItem.localConfiguration.tag instanceof SabrSource;
+        DataSource.Factory dataSourceFactory = sabr ? upstream : ContentTypeResolvingMediaSource.withManifestReuse(upstream);
         DefaultMediaSourceFactory factory = factories.create(dataSourceFactory);
-        factory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy).setProgressiveLiveFromMediaItem(mediaItem);
+        LoadErrorHandlingPolicy policy = sabr ? SabrDataSource.LOAD_POLICY : loadErrorHandlingPolicy;
+        factory.setLoadErrorHandlingPolicy(policy).setProgressiveLiveFromMediaItem(mediaItem);
         if (drmProvider != null) factory.setDrmSessionManagerProvider(drmProvider);
         return new ContentTypeResolvingMediaSource.Factory(factory, dataSourceFactory).setMediaUriResolver(UrlUtil::resolveProxy).createMediaSource(mediaItem);
     }
