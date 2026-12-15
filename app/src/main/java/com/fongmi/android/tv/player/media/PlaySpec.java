@@ -13,6 +13,7 @@ import com.fongmi.android.tv.bean.Drm;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Sub;
 import com.fongmi.android.tv.bean.Timeshift;
+import com.fongmi.android.tv.player.extractor.SabrSource;
 import com.fongmi.android.tv.player.subtitle.SubtitleTranslation;
 import com.fongmi.android.tv.setting.Setting;
 import com.github.catvod.utils.Auth;
@@ -23,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 public class PlaySpec {
@@ -36,9 +38,12 @@ public class PlaySpec {
     private String format;
     private String key;
     private String url;
-    private Drm drm;
+    private final Drm drm;
+    @Nullable private Drm timeshiftDrm;
     private Auth.Context auth;
+    private SabrSource sabr;
     private Timeshift timeshift;
+    private String rtspRange;
     private long endingMs;
     private Float initialSpeed;
     private int isoEditionIndex = C.INDEX_UNSET;
@@ -67,8 +72,10 @@ public class PlaySpec {
 
     public static PlaySpec from(Result result, String key, MediaMetadata metadata) {
         PlaySpec spec = new PlaySpec(key, result.getRealUrl(), result.getHeader(), result.getFormat(), result.getDrm(), result.getSubs(), result.getDanmaku(), metadata);
+        spec.sabr = result.getSabr();
         spec.auth = result.getAuth();
         spec.timeshift = result.getTimeshift();
+        spec.rtspRange = result.getRtspRange();
         return spec;
     }
 
@@ -76,6 +83,7 @@ public class PlaySpec {
         PlaySpec spec = new PlaySpec(key, null, null, result.getFormat(), result.getDrm(), result.getSubs(), result.getDanmaku(), metadata);
         spec.auth = result.getAuth();
         spec.timeshift = result.getTimeshift();
+        spec.rtspRange = result.getRtspRange();
         return spec;
     }
 
@@ -112,6 +120,11 @@ public class PlaySpec {
 
     public void setUrl(String url) {
         this.url = url;
+        sabr = null;
+    }
+
+    public SabrSource getSabr() {
+        return sabr;
     }
 
     public Uri getUri() {
@@ -123,8 +136,25 @@ public class PlaySpec {
         return auth;
     }
 
+    @Nullable
+    public String getRtspRange() {
+        String range = rtspRange == null && headers != null ? headers.get(MediaItem.RequestMetadata.EXTRA_RTSP_RANGE) : rtspRange;
+        if (range == null || range.isEmpty()) return null;
+        String scheme = UriUtil.scheme(url);
+        return "rtsp".equals(scheme) || "rtspt".equals(scheme) ? range : null;
+    }
+
     public Timeshift getTimeshift() {
         return timeshift;
+    }
+
+    public void applyTimeshiftSource(Result source) {
+        url = source.getRealUrl();
+        sabr = source.getSabr();
+        format = source.getFormat();
+        headers = new HashMap<>(source.getHeader());
+        timeshiftDrm = source.getDrm();
+        rtspRange = source.getRtspRange();
     }
 
     public int getIsoEditionIndex() {
@@ -154,9 +184,19 @@ public class PlaySpec {
         headers.put(HttpHeaders.CACHE_CONTROL, "no-cache");
     }
 
+    @Nullable
     public String getFormat() {
-        if ((format == null || format.isEmpty()) && url != null && url.contains("/proxy/mpd/")) return MimeTypes.APPLICATION_MPD;
-        return format;
+        if (sabr != null) return MimeTypes.APPLICATION_MPD;
+        String mime = format == null ? "" : format.trim();
+        return mime.isEmpty() || MimeTypes.APPLICATION_OCTET_STREAM.equalsIgnoreCase(mime) ? null : normalizeFormat(mime);
+    }
+
+    private static String normalizeFormat(String format) {
+        return switch (format.toLowerCase(Locale.ROOT)) {
+            case "hls", "m3u8", "application/x-mpegurl", "application/vnd.apple.mpegurl", "audio/x-mpegurl", "audio/mpegurl" -> MimeTypes.APPLICATION_M3U8;
+            case "dash", "mpd", "application/dash+xml" -> MimeTypes.APPLICATION_MPD;
+            default -> format;
+        };
     }
 
     public void setFormat(String format) {
@@ -164,7 +204,7 @@ public class PlaySpec {
     }
 
     public Drm getDrm() {
-        return drm;
+        return timeshiftDrm == null ? drm : timeshiftDrm;
     }
 
     public List<Sub> getSubs() {

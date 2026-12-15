@@ -52,14 +52,17 @@ final class ExoSubtitleController {
         return libassSubtitleController.getSubtitleSelectionState();
     }
 
+    @Nullable
+    TrackSelectionOverride setPrimarySubtitleSelection(TrackSelectionOverride selection) {
+        return libassSubtitleController.setPrimaryTextTrackSelectionOverride(selection);
+    }
+
     void setSecondarySubtitleSelection(@Nullable TrackSelectionOverride selection) {
-        applySecondarySubtitleMode();
-        libassSubtitleController.setSecondaryTextTrackSelectionOverride(selection);
+        libassSubtitleController.setSecondaryTextTrackSelection(isAutoSelectingSecondarySubtitle(), selection);
     }
 
     void restoreSecondarySubtitleSelection(@Nullable TrackSelectionOverride selection) {
-        libassSubtitleController.setSecondaryTextTrackAutoSelectionEnabled(false);
-        libassSubtitleController.setSecondaryTextTrackSelectionOverride(selection);
+        libassSubtitleController.setSecondaryTextTrackSelection(false, selection);
     }
 
     void prepareForNewMedia() {
@@ -67,7 +70,11 @@ final class ExoSubtitleController {
     }
 
     private void applySecondarySubtitleMode() {
-        libassSubtitleController.setSecondaryTextTrackAutoSelectionEnabled(SubtitleSetting.getSecondaryMode() == SubtitleSetting.SECONDARY_MODE_AUTO);
+        libassSubtitleController.setSecondaryTextTrackAutoSelectionEnabled(isAutoSelectingSecondarySubtitle());
+    }
+
+    private boolean isAutoSelectingSecondarySubtitle() {
+        return SubtitleSetting.getSecondaryMode() == SubtitleSetting.SECONDARY_MODE_AUTO;
     }
 
     private void applySecondarySubtitleStyle(SubtitleView subtitleView) {

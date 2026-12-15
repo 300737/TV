@@ -63,7 +63,7 @@ final class VodPreloader {
         Episode episode = findNextEpisode();
         clear();
         if (episode == null) return;
-        VodPlayRequest request = VodPlayRequest.create(host.getVodKey(), state.getFlag(), episode, state.isBuiltin(), state.getQualityPosition(), C.TIME_UNSET);
+        VodPlayRequest request = state.createRequest(host.getVodKey(), state.getFlag(), episode, C.TIME_UNSET);
         state.beginPreload(request);
         dataSource.preloadContent(request);
     }
@@ -83,10 +83,7 @@ final class VodPreloader {
     void onResult(PlaybackResult<VodPlayRequest> preload) {
         VodPlaybackState.PreloadEntry pending = state.getPreload();
         if (preload == null || pending == null || !pending.isPending() || pending.request() != preload.request()) return;
-        VodPlayRequest request = preload.request();
-        Result result = preload.result();
-        if (result != null && !result.getUrl().getValues().isEmpty()) result.getUrl().set(request.getQualityPosition());
-        prepare(request, result, C.TIME_UNSET);
+        prepare(preload.request(), preload.result(), C.TIME_UNSET);
     }
 
     void onOpeningChanged() {
@@ -95,7 +92,8 @@ final class VodPreloader {
         Result result = preload.result();
         long positionMs = startPositionMs(result);
         if (preload.startPositionMs() == positionMs) return;
-        prepare(preload.request(), result, positionMs);
+        if (host.updatePreloadedStartPosition(preload.request(), positionMs)) state.completePreload(result, positionMs);
+        else prepare(preload.request(), result, positionMs);
     }
 
     void onError(VodPlayRequest request) {
@@ -123,12 +121,17 @@ final class VodPreloader {
 
     private void prepare(VodPlayRequest request, Result result, long positionMs) {
         Episode episode = state.findEpisode(host.getVodKey(), request);
-        if (isPreloadable(request, result, episode)) start(request, result, episode, positionMs);
+        if (episode == null || !host.canPreloadNext() || !request.accepts(result)) {
+            clear();
+            return;
+        }
+        state.applyQuality(request, result);
+        if (isPreloadable(result)) start(request, result, episode, positionMs);
         else clear();
     }
 
-    private boolean isPreloadable(VodPlayRequest request, Result result, Episode episode) {
-        return episode != null && host.canPreloadNext() && request.accepts(result) && !result.hasMsg() && !result.needParse() && !result.isUseParse() && !result.getRealUrl().isEmpty() && Source.get().canPreload(result.getUrl().uri());
+    private boolean isPreloadable(Result result) {
+        return !result.hasMsg() && !result.needParse() && !result.isUseParse() && !result.getRealUrl().isEmpty() && Source.get().canPreload(result.getUrl().uri());
     }
 
     private long startPositionMs(Result result) {

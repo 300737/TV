@@ -26,6 +26,8 @@
         <package android:name="com.fongmi.runtime.thunder" />
         <package android:name="com.fongmi.runtime.mpv" />
         <package android:name="com.fongmi.runtime.ocr" />
+        <package android:name="com.fongmi.runtime.silero" />
+        <package android:name="com.fongmi.runtime.newpipe" />
         <intent>
             <action android:name="android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION" />
             <data android:scheme="package" />
@@ -125,7 +127,6 @@
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaLibraryService" />
-                <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
 
@@ -133,10 +134,6 @@
             android:name=".service.UpdateService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
-
-        <meta-data
-            android:name="com.google.android.gms.car.application"
-            android:resource="@xml/automotive_app_desc" />
 
         <meta-data android:name="com.fongmi.runtime.catalog" android:value="${runtimeCatalog}" />
 

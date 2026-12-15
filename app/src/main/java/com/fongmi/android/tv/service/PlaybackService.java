@@ -14,8 +14,10 @@ import androidx.media3.common.C;
 import androidx.media3.common.ForwardingSimpleBasePlayer;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
+import androidx.media3.common.PlaybackCompletion;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
+import androidx.media3.common.SeekPosition;
 import androidx.media3.session.CommandButton;
 import androidx.media3.session.DefaultMediaNotificationProvider;
 import androidx.media3.session.LibraryResult;
@@ -44,6 +46,7 @@ import com.fongmi.android.tv.event.RefreshEvent;
 import com.fongmi.android.tv.player.PlayerManager;
 import com.fongmi.android.tv.player.extractor.Source;
 import com.fongmi.android.tv.player.media.ArtworkBitmapLoader;
+import com.fongmi.android.tv.player.media.ConcatenatingUrl;
 import com.fongmi.android.tv.server.Server;
 import com.fongmi.android.tv.setting.SpeedSetting;
 import com.fongmi.android.tv.ui.activity.HomeActivity;
@@ -231,7 +234,7 @@ public class PlaybackService extends MediaLibraryService implements MediaLibrary
     }
 
     public boolean canRemoteSeek() {
-        return hasRemotePlayback() && player.canSeek() && player.getDuration() > 0;
+        return hasRemotePlayback() && player.canSeek() && player.getSeekDuration() > 0;
     }
 
     public boolean canRemoteSetSpeed() {
@@ -273,7 +276,7 @@ public class PlaybackService extends MediaLibraryService implements MediaLibrary
             }
             case "seek" -> {
                 if (position < 0 || !canRemoteSeek()) return false;
-                player.seekTo(Math.min(position, player.getDuration()));
+                player.seekTo(SeekPosition.offsetMs(0, player.getSeekDuration(), position));
             }
             case "speed" -> {
                 if (!canRemoteSetSpeed()) return false;
@@ -660,6 +663,7 @@ public class PlaybackService extends MediaLibraryService implements MediaLibrary
 
         private void replacePlayer(Player player) {
             getPlayer().removeListener(listener);
+            browseCompletion.reset();
             setPlayer(player);
             player.addListener(listener);
         }
@@ -691,8 +695,7 @@ public class PlaybackService extends MediaLibraryService implements MediaLibrary
         protected ListenableFuture<?> handleSeek(int mediaItemIndex, long positionMs, int command) {
             if (command == COMMAND_SEEK_TO_PREVIOUS || command == COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM) dispatchPrev();
             else if (command == COMMAND_SEEK_TO_NEXT || command == COMMAND_SEEK_TO_NEXT_MEDIA_ITEM) dispatchNext();
-            else if (player.getTimeshift().isActive()) return player.getTimeshift().seekTo(positionMs);
-            else return super.handleSeek(mediaItemIndex, positionMs, command);
+            else return player.getTimeshift().seekTo(positionMs, () -> super.handleSeek(mediaItemIndex, positionMs, command));
             return Futures.immediateVoidFuture();
         }
 
@@ -732,6 +735,8 @@ public class PlaybackService extends MediaLibraryService implements MediaLibrary
             session.sendError(new SessionError(SessionError.ERROR_UNKNOWN, result.getMsg()));
         } else if (Source.isPush(result.getUrl().v())) {
             redirectPush(result.getUrl().v());
+        } else if (!ConcatenatingUrl.isValid(result.getRealUrl())) {
+            session.sendError(new SessionError(SessionError.ERROR_UNKNOWN, ResUtil.getString(R.string.error_play_url)));
         } else {
             if (!player.browse(result, item.mediaId, item.mediaMetadata, startPositionMs)) return false;
             if (binding != null) binding.onReplaced().run();
@@ -790,6 +795,7 @@ public class PlaybackService extends MediaLibraryService implements MediaLibrary
 
     @Override
     public void onError(String msg) {
+        if (session != null && getBrowsePlayback() != null && player.getPlayer().getPlayerError() == null) session.sendError(new SessionError(SessionError.ERROR_UNKNOWN, msg));
         playerCallbacks.forEach(callback -> callback.onError(msg));
     }
 
@@ -826,10 +832,11 @@ public class PlaybackService extends MediaLibraryService implements MediaLibrary
         playerCallbacks.forEach(callback -> callback.onDanmakuSent(text));
     }
 
+    private final PlaybackCompletion browseCompletion = new PlaybackCompletion();
     private final Player.Listener listener = new Player.Listener() {
         @Override
-        public void onPlaybackStateChanged(int state) {
-            if (state == Player.STATE_ENDED && !canDispatchNavigation() && getBrowsePlayback() != null) navigateItem(1);
+        public void onEvents(@NonNull Player source, @NonNull Player.Events events) {
+            if (source == player.getPlayer() && browseCompletion.update(source, events) && !canDispatchNavigation() && getBrowsePlayback() != null) navigateItem(1);
         }
 
         @Override

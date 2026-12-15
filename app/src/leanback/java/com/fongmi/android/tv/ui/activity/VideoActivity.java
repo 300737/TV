@@ -590,8 +590,9 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
     }
 
     @Override
-    public void resetPlaybackForError(String msg) {
-        PlaybackReset.afterError(player(), () -> mClock.setCallback(null));
+    public void resetPlaybackForError(String msg, boolean resetTracks) {
+        mClock.setCallback(null);
+        PlaybackReset.afterError(player(), resetTracks);
         showError(msg);
     }
 
@@ -640,6 +641,11 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
     @Override
     public boolean preloadPlayback(Result result, long startPositionMs, MediaMetadata metadata, VodPlayRequest request) {
         return !isWebPlayback(result) && player().preload(PlaySpec.from(result, getHistoryKey(), metadata).setEnding(endingDurationMs()), startPositionMs, request);
+    }
+
+    @Override
+    public boolean updatePreloadedStartPosition(VodPlayRequest request, long positionMs) {
+        return isBindingOwner() && player().updatePreloadedStartPosition(request, positionMs);
     }
 
     @Override
@@ -1425,6 +1431,7 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
             case Player.STATE_READY:
                 hideProgress();
                 player().reset();
+                mVod.bindNativeSkip();
                 mClock.setCallback(this);
                 break;
             case Player.STATE_ENDED:
@@ -1625,9 +1632,12 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
         if (keyCode == KeyEvent.KEYCODE_MENU && KeyUtil.isActionDown(event)) mInput.cancelSeek();
         boolean discMenuShortcut = keyCode == KeyEvent.KEYCODE_MEDIA_TOP_MENU || keyCode == KeyEvent.KEYCODE_TV_CONTENTS_MENU;
         boolean discMenuNavigation = keyCode != KeyEvent.KEYCODE_MENU && isFullscreen() && isGone(mBinding.control.getRoot());
-        if ((discMenuShortcut || discMenuNavigation) && dispatchDiscMenuKey(event)) {
-            mInput.cancelSeek();
-            hideControl();
+        boolean watchDiscKeys = discMenuShortcut || discMenuNavigation;
+        if (dispatchDiscMenuKey(event, watchDiscKeys)) {
+            if (watchDiscKeys) {
+                mInput.cancelSeek();
+                hideControl();
+            }
             return true;
         }
         if (isFullscreen() && KeyUtil.isMenuKey(event)) onToggle();
@@ -1744,6 +1754,7 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
     @Override
     protected void onDestroy() {
         mInput.cancelSeek();
+        if (mVod != null) mVod.releaseNativeSkip();
         mClock.release();
         saveHistory(true);
         if (isBindingOwner()) DanmakuApi.cancelAutomaticSearch();
