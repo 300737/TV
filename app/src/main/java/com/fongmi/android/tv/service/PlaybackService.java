@@ -325,8 +325,7 @@ public class PlaybackService extends MediaLibraryService implements MediaLibrary
 
     @Override
     public void onDisconnected(@NonNull MediaSession session, @NonNull MediaSession.ControllerInfo controller) {
-        if (isAppController(controller)) return;
-        releaseController(controller);
+        if (session == this.session && !isAppController(controller) && !hasMediaClient()) releaseMediaState();
     }
 
     @Override
@@ -395,13 +394,6 @@ public class PlaybackService extends MediaLibraryService implements MediaLibrary
     private void releaseBrowser() {
         clients.unbind();
         if (!hasMediaClient()) releaseMediaState();
-        else tryShutdown();
-    }
-
-    private void releaseController(@NonNull MediaSession.ControllerInfo controller) {
-        clients.disconnect(controller);
-        if (!hasMediaClient()) releaseMediaState();
-        else tryShutdown();
     }
 
     private void releaseMediaState() {
@@ -518,7 +510,7 @@ public class PlaybackService extends MediaLibraryService implements MediaLibrary
     }
 
     public boolean hasMediaClient() {
-        return clients.hasAny();
+        return clients.hasAny(session, getPackageName());
     }
 
     public void setSessionActivity(PendingIntent pendingIntent) {
