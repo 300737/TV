@@ -26,6 +26,7 @@ import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.text.SubtitleContent;
 import androidx.media3.common.text.SubtitleOffsets;
+import androidx.media3.common.text.SubtitleSelection.PrimaryResult;
 import androidx.media3.common.text.SubtitleSelectionState;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.PlaybackRequestHeaders;
@@ -452,11 +453,15 @@ public class PlayerManager implements ParseCallback {
         Player source = player;
         long attempt = playbackAttempt;
         change.run();
-        if (failure != null && source == player && attempt == playbackAttempt && source.getPlayerError() == failure && source.getPlaybackState() == Player.STATE_IDLE && source.isCommandAvailable(Player.COMMAND_PREPARE)) {
+        if (source == player && attempt == playbackAttempt && canRetryPreparation(source, failure)) {
             source.prepare();
             if (source == player && attempt == playbackAttempt) watchPreparation(Constant.TIMEOUT_PLAY);
         }
         callback.onDecodeChanged();
+    }
+
+    private boolean canRetryPreparation(Player source, @Nullable PlaybackException failure) {
+        return failure != null && source.getPlayerError() == failure && source.getPlaybackState() == Player.STATE_IDLE && source.isCommandAvailable(Player.COMMAND_PREPARE);
     }
 
     public boolean canSetAudioSetting() {
@@ -565,8 +570,12 @@ public class PlayerManager implements ParseCallback {
 
     public long getDuration() {
         if (timeshift.isActive()) return timeshift.getDuration();
-        long duration = engine.getOriginalDurationMs();
+        long duration = getOriginalDurationMs();
         return duration == C.TIME_UNSET ? player.getDuration() : duration;
+    }
+
+    long getOriginalDurationMs() {
+        return engine.getOriginalDurationMs();
     }
 
     public void setEnding(long endingMs) {
@@ -835,7 +844,7 @@ public class PlayerManager implements ParseCallback {
     private TrackSelectionOverride getPrefetchAudioTrack(@Nullable Player source) {
         if (source == null || spec == null || (source == player && timeshift.isActive())) return null;
         MediaItem item = source.getCurrentMediaItem();
-        if (item == null || !MediaItemFactory.canReadIndependently(item)) return null;
+        if (item == null || MediaItemFactory.hasCustomProxyConfiguration(item)) return null;
         return AudioClipReader.getPlaybackAudioTrack(source, item, UrlUtil::resolveProxy);
     }
 
@@ -1471,14 +1480,14 @@ public class PlayerManager implements ParseCallback {
         PlayerEngine currentEngine = engine;
         PlaySpec source = spec;
         long attempt = playbackAttempt;
-        TrackSelectionOverride promotion = currentEngine.setPrimarySubtitleSelection(selection);
+        PrimaryResult result = currentEngine.setPrimarySubtitleSelection(selection);
         if (currentEngine != engine || source != spec || attempt != playbackAttempt || !Objects.equals(key, getKey())) return;
-        if (promotion == null && !selection.equals(player.getTrackSelectionParameters().overrides.get(selection.mediaTrackGroup))) return;
+        if (!result.applied) return;
         clearPendingTrackRestore(track.getType(), track.getRole());
         invalidateSubtitleTranslationSelection();
         currentEngine.cancelPendingSubtitleSelection();
         updateSubtitleOutputVisibility();
-        if (promotion != null && savePromotedSubtitle(tracks, promotion, key)) return;
+        if (result.promotedSelection != null && savePromotedSubtitle(tracks, result.promotedSelection, key)) return;
         track.key(key).save();
     }
 

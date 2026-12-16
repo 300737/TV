@@ -58,24 +58,23 @@ public final class PlayerEngineFactory {
     }
 
     private static boolean requiresExo(PlaySpec spec, SourceType source) {
-        if (source != SourceType.DEFAULT || spec.getRtspRange() != null) return true;
-        return spec.getDrm() != null && !MpvPlayerEngine.supportsDrm(spec);
+        return source != SourceType.DEFAULT || spec.getRtspRange() != null || spec.getDrm() != null && !MpvPlayerEngine.supportsDrm(spec);
     }
 
     private static SourceType getSourceType(PlaySpec spec) {
         Uri uri = spec.getUri();
         List<MediaSegment> segments = spec.getSegments(uri);
-        if (segments.isEmpty()) return classify(uri);
-        SourceType type = SourceType.DEFAULT;
+        if (segments.isEmpty()) return getSourceType(uri);
+        SourceType result = SourceType.DEFAULT;
         for (MediaSegment segment : segments) {
-            SourceType current = classify(segment.uri);
-            if (current == SourceType.CMG) return current;
-            if (current == SourceType.SMB) type = current;
+            SourceType type = getSourceType(segment.uri);
+            if (type == SourceType.CMG) return type;
+            if (type == SourceType.SMB) result = type;
         }
-        return type;
+        return result;
     }
 
-    private static SourceType classify(Uri uri) {
+    private static SourceType getSourceType(Uri uri) {
         if (MediaItemFactory.getCmgConfiguration(uri) != null) return SourceType.CMG;
         return "smb".equals(UriUtil.scheme(uri)) ? SourceType.SMB : SourceType.DEFAULT;
     }
