@@ -4,6 +4,7 @@ import android.net.Uri;
 
 import androidx.annotation.Nullable;
 import androidx.media3.common.C;
+import androidx.media3.common.MediaEdition;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.MimeTypes;
@@ -13,6 +14,7 @@ import com.fongmi.android.tv.bean.Drm;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Sub;
 import com.fongmi.android.tv.bean.Timeshift;
+import com.fongmi.android.tv.player.PlaybackReporter;
 import com.fongmi.android.tv.player.extractor.SabrSource;
 import com.fongmi.android.tv.player.subtitle.SubtitleTranslation;
 import com.fongmi.android.tv.setting.Setting;
@@ -46,7 +48,8 @@ public class PlaySpec {
     private String rtspRange;
     private long endingMs;
     private Float initialSpeed;
-    private int isoEditionIndex = C.INDEX_UNSET;
+    @Nullable private PlaybackReporter.Target playbackReporter;
+    @Nullable private MediaEdition isoEdition;
 
     private PlaySpec(String key, String url, Map<String, String> headers, String format, Drm drm, List<Sub> subs, List<Danmaku> danmakus, MediaMetadata metadata) {
         this.key = key;
@@ -84,7 +87,13 @@ public class PlaySpec {
         spec.auth = result.getAuth();
         spec.timeshift = result.getTimeshift();
         spec.rtspRange = result.getRtspRange();
+        spec.playbackReporter = result.getPlaybackReporter();
         return spec;
+    }
+
+    @Nullable
+    public PlaybackReporter.Target getPlaybackReporter() {
+        return playbackReporter;
     }
 
     public String getKey() {
@@ -128,7 +137,7 @@ public class PlaySpec {
     }
 
     public Uri getUri() {
-        String source = auth == null ? url : auth.getUrl(url, headers == null ? Map.of() : headers);
+        String source = auth == null || auth.isSmb() ? url : auth.getUrl(url, headers == null ? Map.of() : headers);
         return ConcatenatingUrl.matches(source) ? Uri.parse(source) : UriUtil.uri(source);
     }
 
@@ -157,12 +166,13 @@ public class PlaySpec {
         rtspRange = source.getRtspRange();
     }
 
-    public int getIsoEditionIndex() {
-        return isoEditionIndex;
+    @Nullable
+    public MediaEdition getIsoEdition() {
+        return isoEdition;
     }
 
-    public void setIsoEditionIndex(int isoEditionIndex) {
-        this.isoEditionIndex = isoEditionIndex;
+    public void setIsoEdition(@Nullable MediaEdition isoEdition) {
+        this.isoEdition = isoEdition;
     }
 
     public Map<String, String> getHeaders() {
