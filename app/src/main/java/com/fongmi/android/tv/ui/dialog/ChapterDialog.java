@@ -18,8 +18,9 @@ import com.fongmi.android.tv.player.PlayerManager;
 import com.fongmi.android.tv.ui.adapter.ChapterAdapter;
 import com.fongmi.android.tv.ui.custom.SpaceItemDecoration;
 
-public final class ChapterDialog extends BaseBottomSheetDialog implements ChapterAdapter.OnClickListener {
+public final class ChapterDialog extends BaseListSheetDialog implements ChapterAdapter.OnClickListener {
 
+    private final ChapterAdapter adapter = new ChapterAdapter(this);
     private DialogChapterBinding binding;
     private PlayerManager player;
 
@@ -40,10 +41,20 @@ public final class ChapterDialog extends BaseBottomSheetDialog implements Chapte
     }
 
     @Override
+    protected boolean usesSideSheet() {
+        return PlaybackDialog.usesSideSheet(requireActivity());
+    }
+
+    @Override
+    protected int getSideSheetWidth(View host) {
+        return ListSheetWidth.get(host, binding.recycler, adapter::getLabel);
+    }
+
+    @Override
     protected void initView() {
+        binding.recycler.setAdapter(adapter);
         binding.recycler.setItemAnimator(null);
-        binding.recycler.setHasFixedSize(true);
-        binding.recycler.addItemDecoration(new SpaceItemDecoration(1, 16));
+        binding.recycler.addItemDecoration(new SpaceItemDecoration(binding.recycler, R.dimen.dialog_list_spacing));
         binding.title.setText(R.string.dialog_select_chapter);
         PlaybackDialog.observe(this, this::bindPlayer);
     }
@@ -51,9 +62,9 @@ public final class ChapterDialog extends BaseBottomSheetDialog implements Chapte
     private void bindPlayer(PlayerManager player) {
         this.player = player;
         if (player == null) return;
-        ChapterAdapter adapter = new ChapterAdapter(this);
-        binding.recycler.setAdapter(adapter.addAll(player.getCurrentMediaChapters()));
-        binding.recycler.scrollToPosition(adapter.getSelected());
+        adapter.addAll(player.getCurrentMediaChapters());
+        updateSheetSize();
+        PlaybackDialogFocus.selectRow(binding.recycler, adapter.getSelected());
         binding.recycler.setVisibility(adapter.getItemCount() == 0 ? View.GONE : View.VISIBLE);
     }
 

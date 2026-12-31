@@ -33,8 +33,10 @@ import com.fongmi.android.tv.player.PlayerManager;
 import com.fongmi.android.tv.player.exo.ExoCommand;
 import com.fongmi.android.tv.player.mpv.MpvScriptSession;
 import com.fongmi.android.tv.player.mpv.MpvScripts;
+import com.fongmi.android.tv.setting.FullscreenControlLayout.Entry;
 import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.ui.activity.PlaybackActivity;
+import com.fongmi.android.tv.ui.custom.FullscreenControlsView;
 import com.fongmi.android.tv.ui.custom.SpaceItemDecoration;
 import com.fongmi.android.tv.utils.FileChooser;
 import com.fongmi.android.tv.utils.Notify;
@@ -63,6 +65,7 @@ final class PlaybackButtonsPanel {
     private boolean exoMode;
     private String replaceId;
     private int page;
+    private int actionHeaderTopInset;
     private int itemSpacing = -1;
     private int listPosition;
     private int editPosition;
@@ -97,6 +100,7 @@ final class PlaybackButtonsPanel {
 
     void bind(DialogMpvScriptButtonBinding binding, Bundle savedInstanceState) {
         this.binding = binding;
+        actionHeaderTopInset = binding.header.getPaddingTop();
         PlayerManager player = player();
         exoMode = player != null && player.getEngine() == PlayerSetting.ENGINE_EXO;
         operations = new ViewModelProvider(owner).get(Operations.class);
@@ -126,6 +130,7 @@ final class PlaybackButtonsPanel {
         binding.primary.setOnClickListener(this::onPrimary);
         binding.title.setOnEditorActionListener(this::onEditorAction);
         binding.command.setOnEditorActionListener(this::onEditorAction);
+        if (Util.isLeanback()) LocalConnectDialog.bindInput(owner, binding.form.findViewById(R.id.remoteInput), binding.title, binding.command);
         PlaybackDialog.bindBackCallback(owner, backCallback);
     }
 
@@ -296,12 +301,20 @@ final class PlaybackButtonsPanel {
         binding.tabGroup.setVisibility(isRoot() && !exoMode ? View.VISIBLE : View.GONE);
         if (isRoot() && !exoMode) binding.tabGroup.check(selectedTab().getId());
         binding.commandInput.setHint(getString(exoMode ? R.string.exo_command : R.string.mpv_script_command));
-        boolean showPrimary = page == LIST || page == RENAME || page == COMMAND;
-        binding.primary.setVisibility(showPrimary ? View.VISIBLE : View.INVISIBLE);
-        binding.primary.setNextFocusDownId(isRoot() && !exoMode ? selectedTab().getId() : editingPage() ? R.id.title : View.NO_ID);
+        boolean editing = editingPage();
+        if (Util.isLeanback()) binding.primary.setActivated(editing);
+        renderHeaderAction(isRoot() || editing);
+        binding.primary.setNextFocusDownId(isRoot() && !exoMode ? selectedTab().getId() : editing ? R.id.title : View.NO_ID);
         binding.primary.setText(getPrimaryText());
         updateBusy();
         renderContent(focusContent);
+    }
+
+    private void renderHeaderAction(boolean visible) {
+        binding.primary.setVisibility(visible ? View.VISIBLE : View.GONE);
+        View header = binding.header;
+        int top = visible ? actionHeaderTopInset : header.getResources().getDimensionPixelSize(R.dimen.playback_dialog_inset);
+        header.setPaddingRelative(header.getPaddingStart(), top, header.getPaddingEnd(), header.getPaddingBottom());
     }
 
     private String getHeading() {
@@ -326,16 +339,21 @@ final class PlaybackButtonsPanel {
         int topPadding = page == EDIT && !Util.isLeanback() ? 0 : owner.getResources().getDimensionPixelSize(R.dimen.playback_dialog_spacing);
         binding.items.setPaddingRelative(binding.items.getPaddingStart(), topPadding, binding.items.getPaddingEnd(), binding.items.getPaddingBottom());
         boolean editing = editingPage();
-        if (!editing && binding.form.getVisibility() == View.VISIBLE) Util.hideKeyboard(binding.title);
+        if (!editing && binding.form.getVisibility() == View.VISIBLE) {
+            Util.hideKeyboard(binding.title);
+            if (Util.isLeanback()) binding.form.findViewById(R.id.remoteInput).setTag(R.id.remoteInput, null);
+        }
         binding.form.setVisibility(editing ? View.VISIBLE : View.GONE);
         binding.commandInput.setVisibility(page == COMMAND ? View.VISIBLE : View.GONE);
         binding.statusScroll.setVisibility(page == STATUS ? View.VISIBLE : View.GONE);
         binding.items.setVisibility(editing || page == STATUS ? View.GONE : View.VISIBLE);
         List<Row> rows = buildRows();
+        if (Util.isLeanback()) binding.items.setFocusable(!rows.isEmpty());
         binding.empty.setVisibility(isRoot() && rows.isEmpty() ? View.VISIBLE : View.GONE);
         binding.empty.setText(automatic ? R.string.mpv_script_auto_empty : R.string.mpv_script_empty);
         adapter.replaceRows(rows);
         if (editing) {
+            if (Util.isLeanback()) binding.title.setNextFocusDownId(page == COMMAND ? R.id.command : R.id.remoteInput);
             int imeAction = page == COMMAND ? EditorInfo.IME_ACTION_NEXT : EditorInfo.IME_ACTION_DONE;
             binding.title.setImeOptions(imeAction);
             binding.title.requestFocus();
@@ -385,7 +403,7 @@ final class PlaybackButtonsPanel {
 
     private Row createItemRow(MpvScripts.Item item, PlayerManager player) {
         String suffix = getString(item.enabled ? R.string.mpv_script_enabled : R.string.mpv_script_disabled);
-        if (!automatic && item.hidden) suffix += " · " + getString(R.string.mpv_script_hidden);
+        if (!automatic && !isButtonVisible(item)) suffix += " · " + getString(R.string.mpv_script_hidden);
         if (!exoMode && item.isCommand()) suffix += " · " + getString(R.string.mpv_script_command);
         MpvScriptSession.Status status = automatic && player != null ? player.getMpvScriptStatus(item.id) : null;
         if (status != null && status.state() == MpvScriptSession.State.ERROR) suffix += " · " + getString(R.string.mpv_script_failed);
@@ -400,7 +418,7 @@ final class PlaybackButtonsPanel {
             actions.add(R.string.mpv_script_rename);
             actions.add(R.string.mpv_script_replace);
         }
-        if (!automatic) addButtonActions();
+        if (!automatic) actions.add(isButtonVisible(selected) ? R.string.mpv_script_hide : R.string.mpv_script_show);
         actions.add(selected.enabled ? R.string.mpv_script_disable : R.string.mpv_script_enable);
         actions.add(R.string.mpv_script_delete);
         for (int actionResId : actions) rows.add(new Row(getString(actionResId), ""));
@@ -418,33 +436,37 @@ final class PlaybackButtonsPanel {
         }
     }
 
+    private FullscreenControlsView controls() {
+        return owner.requireActivity().findViewById(R.id.shortcuts);
+    }
+
+    private boolean isButtonVisible(MpvScripts.Item item) {
+        FullscreenControlsView controls = controls();
+        Entry entry = controls == null ? null : controls.findShortcut(item.id);
+        return entry == null || entry.visible();
+    }
+
+    private void setButtonVisible(MpvScripts.Item item, boolean visible) {
+        FullscreenControlsView controls = controls();
+        if (controls == null || !controls.setShortcutVisible(item.id, visible)) {
+            Notify.show(exoMode ? R.string.exo_command_unavailable : R.string.mpv_script_unavailable);
+            return;
+        }
+        page = LIST;
+        render(true);
+    }
+
     private void updateItemSpacing() {
-        int spacing = owner.getResources().getInteger(page == EDIT ? R.integer.playback_action_spacing : R.integer.mpv_script_item_spacing);
+        int spacing = page == EDIT ? PlaybackDialog.getActionSpacing(binding.items) : binding.items.getResources().getDimensionPixelSize(R.dimen.dialog_list_spacing);
         if (itemSpacing == spacing) return;
         if (itemDecoration != null) binding.items.removeItemDecoration(itemDecoration);
         itemSpacing = spacing;
-        itemDecoration = spacing == 0 ? null : new SpaceItemDecoration(1, spacing);
+        itemDecoration = spacing == 0 ? null : new SpaceItemDecoration(spacing);
         if (itemDecoration != null) binding.items.addItemDecoration(itemDecoration);
     }
 
     private boolean editingPage() {
         return page == RENAME || page == COMMAND;
-    }
-
-    private void addButtonActions() {
-        actions.add(selected.hidden ? R.string.mpv_script_show : R.string.mpv_script_hide);
-        if (neighboringButton(true) != null) actions.add(R.string.mpv_script_move_earlier);
-        if (neighboringButton(false) != null) actions.add(R.string.mpv_script_move_later);
-    }
-
-    private MpvScripts.Item neighboringButton(boolean moveEarlier) {
-        List<MpvScripts.Item> buttons = readItems(false);
-        for (int i = 0; i < buttons.size(); i++) {
-            if (!buttons.get(i).id.equals(selected.id)) continue;
-            int neighborIndex = i + (moveEarlier ? -1 : 1);
-            return neighborIndex >= 0 && neighborIndex < buttons.size() ? buttons.get(neighborIndex) : null;
-        }
-        return null;
     }
 
     private void renderStatus() {
@@ -510,16 +532,7 @@ final class PlaybackButtonsPanel {
             page = STATUS;
             render(true);
         } else if (actionResId == R.string.mpv_script_hide || actionResId == R.string.mpv_script_show) {
-            runOperation(() -> {
-                MpvScripts.setHidden(item.id, !item.hidden);
-                return item.id;
-            });
-        } else if (actionResId == R.string.mpv_script_move_earlier || actionResId == R.string.mpv_script_move_later) {
-            MpvScripts.Item neighbor = neighboringButton(actionResId == R.string.mpv_script_move_earlier);
-            if (neighbor != null) runOperation(() -> {
-                MpvScripts.move(item.id, neighbor.id);
-                return item.id;
-            });
+            setButtonVisible(item, actionResId == R.string.mpv_script_show);
         } else if (actionResId == R.string.mpv_script_enable || actionResId == R.string.mpv_script_disable) {
             runOperationAndReloadMpv(() -> {
                 MpvScripts.setEnabled(item.id, !item.enabled);
@@ -543,7 +556,7 @@ final class PlaybackButtonsPanel {
         PermissionUtil.requestFile(owner, granted -> {
             if (!granted) return;
             replaceId = id;
-            FileChooser.from(picker).show();
+            FileChooser.from(picker).showExtension(".lua");
         });
     }
 
@@ -625,6 +638,7 @@ final class PlaybackButtonsPanel {
         for (int i = 0; i < binding.items.getChildCount(); i++) binding.items.getChildAt(i).setEnabled(!operations.running);
         binding.title.setEnabled(!operations.running);
         binding.command.setEnabled(!operations.running);
+        if (Util.isLeanback()) binding.form.findViewById(R.id.remoteInput).setEnabled(!operations.running);
     }
 
     void save(Bundle state) {

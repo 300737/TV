@@ -34,12 +34,11 @@ import com.fongmi.android.tv.ui.custom.SpaceItemDecoration;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.Util;
-import com.google.android.material.sidesheet.SideSheetDialog;
 
 import java.util.List;
 import java.util.Objects;
 
-public final class DanmakuSearchDialog extends BaseBottomSheetDialog implements DanmakuAdapter.OnClickListener, DanmakuListener {
+public final class DanmakuSearchDialog extends BaseListSheetDialog implements DanmakuAdapter.OnClickListener, DanmakuListener {
 
     private final DanmakuApi api = new DanmakuApi();
     private final DanmakuAdapter adapter;
@@ -47,6 +46,7 @@ public final class DanmakuSearchDialog extends BaseBottomSheetDialog implements 
     private PlayerManager player;
     private String playbackId;
     private boolean inputsInitialized;
+    private boolean restoreProgress;
 
     public DanmakuSearchDialog() {
         this.adapter = new DanmakuAdapter(this);
@@ -99,14 +99,17 @@ public final class DanmakuSearchDialog extends BaseBottomSheetDialog implements 
 
     @Override
     protected void initView() {
-        if (requireDialog() instanceof SideSheetDialog) binding.recycler.setMaxHeight(0);
         binding.recycler.setAdapter(adapter);
         binding.recycler.setItemAnimator(null);
         binding.recycler.setHasFixedSize(false);
-        binding.recycler.addItemDecoration(new SpaceItemDecoration(1, 16));
+        binding.recycler.addItemDecoration(new SpaceItemDecoration(binding.recycler, R.dimen.dialog_list_spacing));
         binding.searchBar.searchButton.setContentDescription(getText(R.string.dialog_action_search_danmaku));
         binding.searchBar.searchSource.setContentDescription(getText(R.string.dialog_action_search_settings));
-        binding.searchBar.searchSource.setImageResource(R.drawable.ic_action_setting);
+        binding.searchBar.searchSource.setIconResource(R.drawable.ic_action_setting);
+        if (isRebuildingSheet()) {
+            if (restoreProgress) showProgress();
+            else showResults(adapter.getItemCount() == 0);
+        }
         PlaybackDialog.observe(this, this::bindPlayer);
     }
 
@@ -229,9 +232,13 @@ public final class DanmakuSearchDialog extends BaseBottomSheetDialog implements 
 
     @Override
     public void onDestroyView() {
-        api.cancel();
         binding.recycler.setAdapter(null);
-        adapter.clear();
+        if (isRebuildingSheet()) {
+            restoreProgress = binding.progress.getVisibility() == VISIBLE;
+        } else {
+            api.cancel();
+            adapter.clear();
+        }
         binding = null;
         player = null;
         super.onDestroyView();

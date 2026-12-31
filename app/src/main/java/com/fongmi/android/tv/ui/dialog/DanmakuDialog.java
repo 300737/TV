@@ -17,6 +17,7 @@ import androidx.fragment.app.FragmentActivity;
 import androidx.fragment.app.FragmentManager;
 import androidx.viewbinding.ViewBinding;
 
+import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Danmaku;
 import com.fongmi.android.tv.databinding.DialogDanmakuBinding;
 import com.fongmi.android.tv.player.PlayerManager;
@@ -26,7 +27,7 @@ import com.fongmi.android.tv.ui.custom.SpaceItemDecoration;
 import com.fongmi.android.tv.utils.FileChooser;
 import com.fongmi.android.tv.utils.FileUtil;
 
-public final class DanmakuDialog extends BaseBottomSheetDialog implements DanmakuAdapter.OnClickListener {
+public final class DanmakuDialog extends BaseListSheetDialog implements DanmakuAdapter.OnClickListener {
 
     private DialogDanmakuBinding binding;
     private PlayerManager player;
@@ -61,10 +62,14 @@ public final class DanmakuDialog extends BaseBottomSheetDialog implements Danmak
     }
 
     @Override
+    protected boolean usesSideSheet() {
+        return PlaybackDialog.usesSideSheet(requireActivity());
+    }
+
+    @Override
     protected void initView() {
         binding.recycler.setItemAnimator(null);
-        binding.recycler.setHasFixedSize(true);
-        binding.recycler.addItemDecoration(new SpaceItemDecoration(1, 16));
+        binding.recycler.addItemDecoration(new SpaceItemDecoration(binding.recycler, R.dimen.dialog_list_spacing));
         PlaybackDialog.observe(this, this::bindPlayer);
     }
 
@@ -73,7 +78,7 @@ public final class DanmakuDialog extends BaseBottomSheetDialog implements Danmak
         if (player == null) return;
         DanmakuAdapter adapter = new DanmakuAdapter(this);
         binding.recycler.setAdapter(adapter.addAll(player.getDanmakus()));
-        binding.recycler.scrollToPosition(adapter.getSelected());
+        PlaybackDialogFocus.selectRow(binding.recycler, adapter.getSelected());
         binding.recycler.setVisibility(adapter.getItemCount() == 0 ? View.GONE : View.VISIBLE);
         binding.search.setVisibility(player.getMetadata() == null || TextUtils.isEmpty(DanmakuSetting.getEffectiveApiUrl()) ? View.GONE : View.VISIBLE);
         applyPendingDanmaku();
@@ -101,7 +106,7 @@ public final class DanmakuDialog extends BaseBottomSheetDialog implements Danmak
 
     private void onChoose(View view) {
         if (!PlaybackDialog.isCurrentPlayer(this, player)) return;
-        FileChooser.from(launcher).show(new String[]{"text/*"});
+        FileChooser.from(launcher).show(new String[]{"text/*", "application/xml", "application/json", ".xml", ".json"});
         player.pause();
     }
 

@@ -23,13 +23,17 @@ public final class PlayerEngineFactory {
         return create(preferredType(), listener);
     }
 
-    public static PlayerEngine create(PlaySpec spec, Player.Listener listener) {
-        return create(resolve(spec), listener);
+    public static PlayerEngine create(PlaySpec spec, Player.Listener listener, boolean deinterlacingEnabled) {
+        return create(resolve(spec), listener, deinterlacingEnabled);
     }
 
     public static PlayerEngine create(PlayerEngine.Type type, Player.Listener listener) {
+        return create(type, listener, false);
+    }
+
+    public static PlayerEngine create(PlayerEngine.Type type, Player.Listener listener, boolean deinterlacingEnabled) {
         return switch (type) {
-            case EXO -> new ExoPlayerEngine(listener);
+            case EXO -> new ExoPlayerEngine(listener, deinterlacingEnabled);
             case MPV -> new MpvPlayerEngine(listener);
         };
     }
@@ -58,7 +62,8 @@ public final class PlayerEngineFactory {
     }
 
     private static boolean requiresExo(PlaySpec spec, SourceType source) {
-        return source != SourceType.DEFAULT || spec.getRtspRange() != null || spec.getDrm() != null && !MpvPlayerEngine.supportsDrm(spec);
+        if (source != SourceType.DEFAULT || spec.getRtspRange() != null || spec.hasCustomM3uRequests()) return true;
+        return (spec.getDrm() != null || spec.getHlsSampleAesConfig() != null) && !MpvPlayerEngine.supportsDrm(spec);
     }
 
     private static SourceType getSourceType(PlaySpec spec) {

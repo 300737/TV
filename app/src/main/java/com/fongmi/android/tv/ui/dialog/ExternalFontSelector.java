@@ -5,10 +5,10 @@ import android.net.Uri;
 import android.view.LayoutInflater;
 import android.view.View;
 
+import androidx.activity.result.ActivityResult;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.Nullable;
-import androidx.appcompat.app.AlertDialog;
 import androidx.fragment.app.Fragment;
 
 import com.fongmi.android.tv.App;
@@ -22,7 +22,6 @@ import com.fongmi.android.tv.utils.ResUtil;
 import com.github.catvod.utils.Task;
 import com.google.android.material.chip.Chip;
 import com.google.android.material.chip.ChipGroup;
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.io.File;
 import java.io.IOException;
@@ -39,7 +38,6 @@ final class ExternalFontSelector {
     private final boolean subtitles;
 
     @Nullable private ChipGroup group;
-    @Nullable private AlertDialog faceDialog;
     @Nullable private ExternalFont.Item selected;
     @Nullable private List<ExternalFont.Entry> entries;
     private boolean progressVisible;
@@ -58,7 +56,7 @@ final class ExternalFontSelector {
         this.fragment = fragment;
         this.listener = listener;
         this.subtitles = subtitles;
-        this.launcher = fragment.registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> FileChooser.getUri(result, this::openFont));
+        this.launcher = fragment.registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), this::onFontResult);
     }
 
     void bind(ChipGroup group, @Nullable ExternalFont.Item selected) {
@@ -73,7 +71,6 @@ final class ExternalFontSelector {
         loading = false;
         group = null;
         entries = null;
-        dismissFaceDialog();
         dismissProgress();
     }
 
@@ -150,8 +147,8 @@ final class ExternalFontSelector {
         Chip chip = createChip(group);
         chip.setText(subtitles ? R.string.playback_font_choose : R.string.playback_font_import);
         chip.setCheckable(false);
-        chip.setEnabled(!loading);
         chip.setOnClickListener(this::onImport);
+        DialogActions.setActionEnabled(chip, !loading);
         group.addView(chip);
     }
 
@@ -162,9 +159,14 @@ final class ExternalFontSelector {
     }
 
     private void onImport(View view) {
-        PermissionUtil.requestFile(fragment, granted -> {
-            if (granted) FileChooser.from(launcher).show(MIME_TYPES);
+        if (subtitles) showPicker();
+        else PermissionUtil.requestFile(fragment, granted -> {
+            if (granted) showPicker();
         });
+    }
+
+    private void showPicker() {
+        if (group != null && fragment.isAdded() && !fragment.getParentFragmentManager().isStateSaved()) FileChooser.from(launcher).show(MIME_TYPES);
     }
 
     private static boolean isConfiguredFont(ExternalFont.Item font) {
@@ -176,15 +178,20 @@ final class ExternalFontSelector {
         listener.onSelected(font);
     }
 
+    private void onFontResult(ActivityResult result) {
+        Uri uri = FileChooser.getSelectedUri(result);
+        if (uri != null) openFont(uri);
+    }
+
     private void openFont(Uri uri) {
-        if (!fragment.isAdded() || loading) return;
+        if (group == null || !fragment.isAdded() || loading) return;
         loading = true;
         render();
         progressVisible = true;
         Notify.progress(fragment.requireContext());
         int generation = loadGeneration;
         Task.execute(() -> {
-            if (subtitles) readOriginalFont(uri, generation);
+            if (subtitles) readSubtitleFont(uri, generation);
             else importFontFile(uri, generation);
         });
     }
@@ -195,18 +202,17 @@ final class ExternalFontSelector {
         });
     }
 
-    private void readOriginalFont(Uri uri, int generation) {
+    private void readSubtitleFont(Uri uri, int generation) {
         try {
             File file = FileChooser.getLocalFile(uri);
-            if (file == null) throw new IOException(ResUtil.getString(R.string.error_file_open));
-            List<ExternalFont.Entry> faces = ExternalFont.readSubtitleFile(file);
-            postResult(generation, () -> onOriginalFontRead(faces));
-        } catch (IOException | SecurityException e) {
+            List<ExternalFont.Entry> faces = file == null ? ExternalFont.importSubtitleFont(uri) : ExternalFont.readSubtitleFile(file);
+            postResult(generation, () -> onSubtitleFontRead(faces));
+        } catch (IOException | SecurityException | IllegalArgumentException e) {
             postResult(generation, () -> onImportFailed(e));
         }
     }
 
-    private void onOriginalFontRead(List<ExternalFont.Entry> faces) {
+    private void onSubtitleFontRead(List<ExternalFont.Entry> faces) {
         loading = false;
         dismissProgress();
         ChipGroup group = this.group;
@@ -221,17 +227,7 @@ final class ExternalFontSelector {
 
     private void showFaceDialog(ChipGroup group, List<ExternalFont.Entry> faces) {
         CharSequence[] names = faces.stream().map(entry -> entry.item().displayName()).toArray(CharSequence[]::new);
-        faceDialog = new MaterialAlertDialogBuilder(group.getContext()).setTitle(faces.get(0).item().fileName()).setItems(names, (dialog, which) -> selectNewFont(faces.get(which).item())).create();
-        faceDialog.setOnDismissListener(dialog -> {
-            if (faceDialog == dialog) faceDialog = null;
-        });
-        faceDialog.show();
-    }
-
-    private void dismissFaceDialog() {
-        AlertDialog dialog = faceDialog;
-        faceDialog = null;
-        if (dialog != null) dialog.dismiss();
+        PlaybackChoiceDialog.show(group, faces.get(0).item().fileName(), names, which -> selectNewFont(faces.get(which).item()));
     }
 
     private void importFontFile(Uri uri, int generation) {

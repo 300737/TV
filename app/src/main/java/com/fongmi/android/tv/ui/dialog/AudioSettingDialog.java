@@ -5,14 +5,11 @@ import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentActivity;
-import androidx.fragment.app.FragmentManager;
 import androidx.viewbinding.ViewBinding;
 
 import com.fongmi.android.tv.databinding.DialogAudioSettingBinding;
 import com.fongmi.android.tv.player.PlayerManager;
-import com.fongmi.android.tv.utils.Util;
 
 public final class AudioSettingDialog {
 
@@ -21,14 +18,10 @@ public final class AudioSettingDialog {
     }
 
     public void show(FragmentActivity activity) {
-        FragmentManager manager = activity.getSupportFragmentManager();
-        if (manager.isStateSaved()) return;
-        for (Fragment fragment : manager.getFragments()) if (fragment instanceof BottomSheet || fragment instanceof SideSheet) return;
-        if (Util.isFullscreenLand(activity) || Util.isLeanback()) new SideSheet().show(manager, null);
-        else new BottomSheet().show(manager, null);
+        PlaybackDialog.showSetting(activity, "audio_setting", BottomSheet::new, SideSheet::new);
     }
 
-    public static final class BottomSheet extends BaseBottomSheetDialog {
+    public static final class BottomSheet extends PlaybackSheetDialog {
 
         private DialogAudioSettingBinding binding;
         private AudioSettingPanel panel;
@@ -67,6 +60,11 @@ public final class AudioSettingDialog {
     }
 
     public static final class SideSheet extends BaseSideSheetDialog {
+
+        @Override
+        protected boolean followsPlaybackTheme() {
+            return true;
+        }
 
         private DialogAudioSettingBinding binding;
         private AudioSettingPanel panel;

@@ -13,7 +13,6 @@ import androidx.fragment.app.FragmentManager;
 import androidx.viewbinding.ViewBinding;
 
 import com.fongmi.android.tv.databinding.DialogMpvScriptButtonBinding;
-import com.fongmi.android.tv.utils.Util;
 
 public final class PlaybackButtonsDialog {
 
@@ -22,17 +21,18 @@ public final class PlaybackButtonsDialog {
     public static void show(FragmentActivity activity, String id) {
         FragmentManager manager = activity.getSupportFragmentManager();
         if (manager.isStateSaved() || manager.findFragmentByTag(TAG) != null) return;
-        DialogFragment dialog = Util.isFullscreenLand(activity) || Util.isLeanback() ? new SideSheet() : new BottomSheet();
+        DialogFragment dialog = PlaybackDialog.usesSideSheet(activity) ? new SideSheet() : new BottomSheet();
         Bundle args = new Bundle();
         args.putString("selected", id);
         dialog.setArguments(args);
         dialog.showNow(manager, TAG);
     }
 
-    public static final class BottomSheet extends BaseBottomSheetDialog {
+    public static final class BottomSheet extends PlaybackSheetDialog {
 
         private final PlaybackButtonsPanel panel = new PlaybackButtonsPanel(this);
         private DialogMpvScriptButtonBinding binding;
+        private Bundle sheetState;
 
         @Override
         protected ViewBinding getBinding(@NonNull LayoutInflater inflater, @Nullable ViewGroup container) {
@@ -47,7 +47,8 @@ public final class PlaybackButtonsDialog {
         @Override
         public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
             super.onViewCreated(view, savedInstanceState);
-            panel.bind(binding, savedInstanceState);
+            panel.bind(binding, sheetState == null ? savedInstanceState : sheetState);
+            sheetState = null;
         }
 
         @Override
@@ -70,6 +71,10 @@ public final class PlaybackButtonsDialog {
 
         @Override
         public void onDestroyView() {
+            if (isRebuildingSheet()) {
+                sheetState = new Bundle();
+                panel.save(sheetState);
+            }
             panel.release();
             binding = null;
             super.onDestroyView();
@@ -78,8 +83,14 @@ public final class PlaybackButtonsDialog {
 
     public static final class SideSheet extends BaseSideSheetDialog {
 
+        @Override
+        protected boolean followsPlaybackTheme() {
+            return true;
+        }
+
         private final PlaybackButtonsPanel panel = new PlaybackButtonsPanel(this);
         private DialogMpvScriptButtonBinding binding;
+        private Bundle sheetState;
 
         @Override
         protected ViewBinding getBinding(@NonNull LayoutInflater inflater, @Nullable ViewGroup container) {
@@ -89,7 +100,8 @@ public final class PlaybackButtonsDialog {
         @Override
         public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
             super.onViewCreated(view, savedInstanceState);
-            panel.bind(binding, savedInstanceState);
+            panel.bind(binding, sheetState == null ? savedInstanceState : sheetState);
+            sheetState = null;
         }
 
         @Override
@@ -112,6 +124,10 @@ public final class PlaybackButtonsDialog {
 
         @Override
         public void onDestroyView() {
+            if (isRebuildingSheet()) {
+                sheetState = new Bundle();
+                panel.save(sheetState);
+            }
             panel.release();
             binding = null;
             super.onDestroyView();
