@@ -121,7 +121,6 @@ public final class ModuleViewModel extends AndroidViewModel {
         super(application);
         this.module = module;
         registerReceiver(application);
-        checkInstalledStatus();
     }
 
     private void registerReceiver(Application application) {

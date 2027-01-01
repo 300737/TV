@@ -1360,7 +1360,7 @@ public class PlayerManager implements ParseCallback {
         engine.setSecondarySubtitleSelection(selection);
         updateSubtitleOutputVisibility();
         if (selection == null) {
-            Track.delete(getKey(), C.TRACK_TYPE_TEXT, Track.ROLE_SECONDARY);
+            Track.clearSecondary(getKey());
             return;
         }
         Track track = TrackUtil.fromSelection(player.getCurrentTracks(), selection, Track.ROLE_SECONDARY);
